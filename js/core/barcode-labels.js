@@ -44,7 +44,8 @@
    */
   const SYSTEM_PREFIX = '200';
   const LEGACY_PREFIXES = ['254'];
-  const MAX_SEQ = 99999999;
+  const MAX_SEQ = 9999999;          // the running sequence lives below 10,000,000; anything above is never counted
+  const RANDOM_FLOOR = 10000000;     // random fallback codes are made ABOVE the sequence so they can never move it
 
   /** True for a valid 13-digit EAN-13 made by the system (200... or a legacy 254... one). */
   function isGenerated(code) {
@@ -58,9 +59,9 @@
   const buildCode = (n) => { const body = '2' + String(n).padStart(11, '0'); return body + window.Barcode.ean13CheckDigit(body); };
   const randomSeq = () => {
     try {
-      if (window.crypto && window.crypto.getRandomValues) { const a = new Uint32Array(1); window.crypto.getRandomValues(a); return 1 + (a[0] % SEQ_LIMIT); }
+      if (window.crypto && window.crypto.getRandomValues) { const a = new Uint32Array(1); window.crypto.getRandomValues(a); return RANDOM_FLOOR + (a[0] % (SEQ_LIMIT - RANDOM_FLOOR)); }
     } catch { /* fall back to Math.random */ }
-    return 1 + Math.floor(Math.random() * SEQ_LIMIT);
+    return RANDOM_FLOOR + Math.floor(Math.random() * (SEQ_LIMIT - RANDOM_FLOOR));
   };
 
   /**
@@ -89,7 +90,7 @@
       const code = buildCode(randomSeq());
       if (!set.has(code)) { set.add(code); return code; }
     }
-    const code = buildCode(1 + (Date.now() % SEQ_LIMIT));   // practically unreachable
+    const code = buildCode(RANDOM_FLOOR + (Date.now() % (SEQ_LIMIT - RANDOM_FLOOR)));   // practically unreachable
     set.add(code);
     return code;
   }
@@ -349,5 +350,3 @@
 
   window.BarcodeLabels = { generateCode, isGenerated, SYSTEM_PREFIX, LEGACY_PREFIXES, loadCatalog, printItems, openPrintDialog, getOpts, saveOpts, PAPERS };
 })(window);
-
-
