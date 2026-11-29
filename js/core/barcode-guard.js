@@ -142,31 +142,36 @@
     if (!window.BarcodeLabels) await loadScript('js/core/barcode-labels.js');
   }
 
+  /* The highest running number this device handed out / saw, so the sequence continues even if the product list is slow. */
+  const SEQ_KEY = 'pos.bc.lastSeq';
+  const seqOf = (c) => (/^2\d{12}$/.test(c) && c.startsWith('200') && window.Barcode && window.Barcode.isEan13(c) ? parseInt(c.slice(1, 12), 10) : 0);
+  const readSeq = () => { try { return Number(localStorage.getItem(SEQ_KEY)) || 0; } catch { return 0; } };
+  const saveSeq = (n) => { try { if (n > readSeq() && n <= 99999999) localStorage.setItem(SEQ_KEY, String(n)); } catch { /* ignore */ } };
+
   /**
-   * New in-store EAN-13, confirmed free by the server. extraUsed = codes typed in other boxes of the open form.
-   * It NEVER fails: it counts up from the codes it can see, switches to random free numbers when codes keep being taken
-   * (archived / deleted products the browser cannot see), and if the server cannot be reached it still hands out a code
-   * (the server re-checks when the product is saved, and the save retries with a new code if it is taken).
+   * New in-store EAN-13 in the normal 2000000001661 format (next number in the sequence), confirmed free by the server.
+   * extraUsed = codes typed in other boxes of the open form. It never fails: if codes keep being taken it keeps counting up,
+   * and only after many collisions in a row does it pick a random number. If the server cannot be reached it still hands out a code.
    */
   async function generate(extraUsed) {
     try { await ensureLabels(); } catch { /* generateCode below reports it */ }
     if (!window.BarcodeLabels) throw new Error('Barcode generator did not load - refresh the page');
     let used;
-    try { used = await Promise.race([knownCodes(false), new Promise((r) => setTimeout(() => r(null), 2500))]); } catch { used = null; }
-    const catalogSeen = !!used;
+    try { used = await Promise.race([knownCodes(false), new Promise((r) => setTimeout(() => r(null), 20000))]); } catch { used = null; }
     used = used || new Set();
     handedOut.forEach((c) => used.add(c));
     (extraUsed || []).forEach((c) => { const n = normalize(c); if (n) used.add(n); });
+    let hi = 0; used.forEach((c) => { hi = Math.max(hi, seqOf(c)); });
+    saveSeq(hi);
+    const minSeq = Math.max(hi, readSeq());
     let code = null;
-    for (let i = 0; i < 14; i++) {
-      // first tries: next number in the sequence; later tries (or no catalog): random free numbers
-      code = window.BarcodeLabels.generateCode(used, { random: i >= 3 || !catalogSeen });
+    for (let i = 0; i < 60; i++) {
+      code = window.BarcodeLabels.generateCode(used, { minSeq });   // next number in the sequence
       let r;
       try { r = await check(code); } catch { r = { exists: false, unknown: true }; }
-      if (!r.exists) { handedOut.add(code); return code; }
-      used.add(code);
+      if (!r.exists) { handedOut.add(code); saveSeq(seqOf(code)); return code; }
+      used.add(code);                                                // taken (e.g. archived product): the next try moves on
     }
-    // 14 server-confirmed collisions in a row is practically impossible: hand out one more random code anyway.
     code = window.BarcodeLabels.generateCode(used, { random: true });
     handedOut.add(code);
     return code;
@@ -218,6 +223,8 @@
     wrap.appendChild(btn);
     return btn;
   }
+
+  setTimeout(() => { try { if (window.Api && window.BarcodeLabels) knownCodes(false).catch(() => {}); } catch { /* ignore */ } }, 1200);
 
   window.BarcodeGuard = { normalize, check, bind, generate, forget, attachSearchScan };
 })(window);

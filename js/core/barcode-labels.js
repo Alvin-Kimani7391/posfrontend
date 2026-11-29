@@ -72,7 +72,7 @@
   function generateCode(used, opts) {
     const set = used || new Set();
     if (!opts || !opts.random) {
-      let max = 0;
+      let max = Math.max(0, Math.min(MAX_SEQ, Number(opts && opts.minSeq) || 0)); // minSeq = highest number this till already handed out
       set.forEach((c) => {
         // only ordinary running numbers move the counter; a huge typed / imported 200... code is kept out of the sequence
         if (typeof c === 'string' && c.startsWith(SYSTEM_PREFIX) && /^2\d{12}$/.test(c) && window.Barcode.isEan13(c)) {
