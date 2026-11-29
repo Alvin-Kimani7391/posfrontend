@@ -349,3 +349,5 @@
 
   window.BarcodeLabels = { generateCode, isGenerated, SYSTEM_PREFIX, LEGACY_PREFIXES, loadCatalog, printItems, openPrintDialog, getOpts, saveOpts, PAPERS };
 })(window);
+
+

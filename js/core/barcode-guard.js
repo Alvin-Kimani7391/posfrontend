@@ -148,6 +148,17 @@
   const readSeq = () => { try { return Number(localStorage.getItem(SEQ_KEY)) || 0; } catch { return 0; } };
   const saveSeq = (n) => { try { if (n > readSeq() && n <= 99999999) localStorage.setItem(SEQ_KEY, String(n)); } catch { /* ignore */ } };
 
+  /** Highest running number that already exists, found with a few server checks (used only when the product list is unavailable). */
+  async function probeEnd(used) {
+    const code = (n) => { const body = '2' + String(n).padStart(11, '0'); return body + window.Barcode.ean13CheckDigit(body); };
+    const taken = async (n) => { const c = code(n); if (used.has(c)) return true; const r = await check(c); if (r.unknown) throw new Error('unknown'); return !!r.exists; };
+    let lo = 0, n = 1;
+    while (n <= 67108864 && await taken(n)) { lo = n; n *= 2; }
+    let hi = n;
+    while (hi - lo > 1) { const mid = Math.floor((lo + hi) / 2); if (await taken(mid)) lo = mid; else hi = mid; }
+    return lo;
+  }
+
   /**
    * New in-store EAN-13 in the normal 2000000001661 format (next number in the sequence), confirmed free by the server.
    * extraUsed = codes typed in other boxes of the open form. It never fails: if codes keep being taken it keeps counting up,
@@ -163,7 +174,10 @@
     (extraUsed || []).forEach((c) => { const n = normalize(c); if (n) used.add(n); });
     let hi = 0; used.forEach((c) => { hi = Math.max(hi, seqOf(c)); });
     saveSeq(hi);
-    const minSeq = Math.max(hi, readSeq());
+    let minSeq = Math.max(hi, readSeq());
+    // The product list could not be read and this device has no memory of the sequence: find where the sequence ends by asking
+    // the server (doubling, then narrowing down), so the next number still follows the existing ones.
+    if (!minSeq) { try { minSeq = await probeEnd(used); saveSeq(minSeq); } catch { /* start from the beginning */ } }
     let code = null;
     for (let i = 0; i < 60; i++) {
       code = window.BarcodeLabels.generateCode(used, { minSeq });   // next number in the sequence
