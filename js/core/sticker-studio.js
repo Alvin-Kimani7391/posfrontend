@@ -543,7 +543,7 @@
         } catch (err) {
           const taken = /barcode/i.test(err.message || '') && /(exist|duplicate|already|taken|unique)/i.test(err.message || '');
           if (!taken || attempt >= 2) throw err;
-          const used = await cfg.getUsed(true); if (!used) throw err; e.pending = String(window.BarcodeLabels.generateCode(used));
+          const used = await cfg.getUsed(true); if (!used) throw err; e.pending = String(window.BarcodeLabels.generateCode(used, { random: true })); // taken by a product we cannot see: pick a random free number
         }
       }
     }

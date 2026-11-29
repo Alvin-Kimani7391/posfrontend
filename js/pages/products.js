@@ -349,6 +349,18 @@
     input.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
+  /**
+   * A barcode that is free, for a product saved WITHOUT one. It never throws: BarcodeGuard asks the server, and if even that
+   * fails the local generator (also non-throwing) still returns a code - the save retries with a new one if it is taken.
+   */
+  async function makeFreeBarcode(taken) {
+    const extra = Array.from(taken || []);
+    try { return await window.BarcodeGuard.generate(extra); }
+    catch {
+      return window.BarcodeLabels.generateCode(new Set(extra.map((c) => String(c || '').trim()).filter(Boolean)), { random: true });
+    }
+  }
+
   function generateButtonHtml(id) {
     return `<button type="button" class="btn btn-secondary" id="${id}" title="Generate a barcode for this product">Generate</button>`;
   }
@@ -1112,9 +1124,14 @@
    * Stock stays ONE pool in the base unit. The pack is saved as the PKT unit and the extra options as DEAL units,
    * so the till, receiving, stickers and the backend keep working exactly as before.
    * ------------------------------------------------------------------ */
-  const UW_PACKS = ['Packet', 'Carton', 'Bag', 'Box', 'Dozen', 'Bale', 'Crate', 'Sack'];
+  // The wholesale pack names shown as one-tap chips ("More" shows the rest; "Other" lets the user type any name).
+  const UW_PACKS_MAIN = ['Packet', 'Bale', 'Carton', 'Dozen', 'Box', 'Bag', 'Sack', 'Crate'];
+  const UW_PACKS_MORE = ['Case', 'Pack', 'Tray', 'Bundle', 'Roll', 'Pair', 'Set', 'Half dozen', 'Tin', 'Drum', 'Jerrycan', 'Basket', 'Barrel', 'Pallet', 'Parcel', 'Sleeve', 'Strip', 'Tube', 'Bucket', 'Sachet'];
+  const UW_PACKS = UW_PACKS_MAIN.concat(UW_PACKS_MORE);
+  // Names that already tell how many units they hold: picking one fills the count for you (still editable).
+  const UW_PACK_SIZE = { dozen: 12, 'half dozen': 6, pair: 2 };
   const UW_UNITS = [['piece', 'Piece'], ['kg', 'Kg'], ['g', 'Gram'], ['litre', 'Litre'], ['ml', 'ml'], ['metre', 'Metre'], ['box', 'Box'], ['packet', 'Packet']];
-  const UW_SIZES = [6, 10, 12, 20, 24, 50, 100];
+  const UW_SIZES = [2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 24, 30, 36, 48, 50, 100];
   const UW_WHOLE_ONLY = ['piece', 'box', 'packet'];            // units that cannot be split: pack sizes must be whole numbers
   const uwNum = (n) => (Math.round((Number(n) || 0) * 1000) / 1000).toLocaleString('en-KE', { maximumFractionDigits: 3 });
   const uwPlural = (u, n) => (['kg', 'g', 'ml'].includes(u) || n === 1 ? u : (u === 'box' ? 'boxes' : `${u}s`));
@@ -1181,7 +1198,7 @@
     return `
         <div class="field uw" id="packet-section">
           <label class="checkbox-row uw-toggle"><input type="checkbox" id="p-pk-on" ${on ? 'checked' : ''} style="margin-top:3px" />
-            <span class="text-sm font-semibold">Unit conversion <small>Buy in bulk (carton, bag, packet...) and sell in smaller units (pieces, kg...). One stock, every size priced with its profit.</small></span></label>
+            <span class="text-sm font-semibold">This product comes in a wholesale pack <small>Bale, packet, dozen, carton, bag... Enter the price of the whole pack and how many units are inside: the cost of ONE unit is worked out for you, and stock can be received as packs or as single units.</small></span></label>
           <div id="pk-fields" style="${on ? '' : 'display:none;'}">
             <div class="uw-steps" id="uw-steps">
               <div class="uw-dot" data-d="1"><i>1</i>Bulk pack</div>
@@ -1191,17 +1208,17 @@
             </div>
 
             <div class="uw-step" id="uw-s1">
-              <div class="uw-q"><span>1</span>What is the bulk pack you buy?</div>
-              <div class="uw-help">Pick one, or choose Other and type the exact name you use.</div>
-              <div class="uw-chips" id="uw-pack-chips">${UW_PACKS.map((n) => `<button type="button" class="uw-chip" data-uw-pack="${n}">${n}</button>`).join('')}<button type="button" class="uw-chip" data-uw-pack="__other">Other\u2026</button></div>
+              <div class="uw-q"><span>1</span>What is the wholesale pack called?</div>
+              <div class="uw-help">Tap one, tap More for others, or choose Other and type the exact name you use.</div>
+              <div class="uw-chips" id="uw-pack-chips">${UW_PACKS_MAIN.map((n) => `<button type="button" class="uw-chip" data-uw-pack="${n}">${n}</button>`).join('')}<button type="button" class="uw-chip" id="uw-pack-more-btn" aria-expanded="false">More \u25BE</button><span id="uw-pack-more" style="display:none;gap:6px;flex-wrap:wrap;width:100%">${UW_PACKS_MORE.map((n) => `<button type="button" class="uw-chip" data-uw-pack="${n}">${n}</button>`).join('')}</span><button type="button" class="uw-chip" data-uw-pack="__other">Other\u2026</button></div>
               <div id="uw-pack-other" style="${pk && !UW_PACKS.some((n) => n.toLowerCase() === String(pk.name).toLowerCase()) ? '' : 'display:none'}">
                 <input class="input" id="p-pk-name" maxlength="30" placeholder="Type your own pack name, e.g. Tray, Roll, Jerrycan" autocomplete="off" value="${pk ? esc(pk.name) : ''}" />
               </div>
             </div>
 
             <div class="uw-step" id="uw-s2">
-              <div class="uw-q"><span>2</span>What is ONE individual unit inside it?</div>
-              <div class="uw-help">This is how you count stock and sell the smallest item.</div>
+              <div class="uw-q"><span>2</span>What is ONE single item inside it?</div>
+              <div class="uw-help">This is how you count stock and sell the smallest item (usually a piece).</div>
               <div class="uw-chips" id="uw-unit-chips">${UW_UNITS.map(([v, l]) => `<button type="button" class="uw-chip" data-uw-unit="${v}">${l}</button>`).join('')}</div>
             </div>
 
@@ -1217,20 +1234,20 @@
               <div class="uw-q"><span>4</span>Prices</div>
               <div class="form-row" style="margin-top:8px">
                 <div class="field" style="margin-bottom:var(--space-2)">
-                  <label for="p-pk-cost"><span id="uw-cost-lbl">Pack</span> cost price (KES) <span class="text-muted">(what the supplier charges)</span></label>
+                  <label for="p-pk-cost">Cost of ONE <span id="uw-cost-lbl">Pack</span> (KES) <span class="text-muted">(what the supplier charges)</span></label>
                   <input class="input" id="p-pk-cost" type="number" min="0" step="0.01" inputmode="decimal" placeholder="e.g. 200" value="${packCost}" />
                 </div>
                 <div class="field" style="margin-bottom:var(--space-2)">
-                  <label for="p-pk-price"><span id="uw-price-lbl">Pack</span> selling price (KES)</label>
+                  <label for="p-pk-price"><span id="uw-price-lbl">Pack</span> selling price (KES) <span class="text-muted">(optional)</span></label>
                   <input class="input" id="p-pk-price" type="number" min="0" step="0.01" inputmode="decimal" placeholder="e.g. 300" value="${pk && pk.retailPrice != null ? pk.retailPrice : ''}" />
                 </div>
               </div>
               <div class="field" style="margin-bottom:var(--space-2)">
-                <label for="uw-unit-price">Selling price of ONE <span id="uw-unit-price-lbl">unit</span> (KES)</label>
+                <label for="uw-unit-price">Selling price of ONE single <span id="uw-unit-price-lbl">unit</span> (KES)</label>
                 <input class="input" id="uw-unit-price" type="number" min="0" step="0.01" inputmode="decimal" placeholder="e.g. 20" value="${unitPrice}" style="max-width:200px" />
               </div>
               <div class="field" style="margin-bottom:var(--space-2)">
-                <label for="p-pk-barcode"><span id="uw-bc-lbl">Pack</span> barcode <span class="text-muted">(the code on the supplier's pack, optional)</span></label>
+                <label for="p-pk-barcode"><span id="uw-bc-lbl">Pack</span> barcode <span class="text-muted">(optional - leave empty if the pack has none)</span></label>
                 <div class="input-button-row">
                   <input class="input" id="p-pk-barcode" value="${pk ? esc(pk.barcode || '') : ''}" placeholder="Scan, type or Generate" autocomplete="off" />
                   ${scanButtonHtml('p-pk-scan-btn')}
@@ -1352,6 +1369,10 @@
     ['#p-pk-name', '#p-pk-factor', '#p-pk-cost', '#p-pk-price'].forEach((q) => $q(q).addEventListener('input', refresh));
     upEl.addEventListener('input', () => { syncPrice(); refresh(); });
     if (unitEl) unitEl.addEventListener('change', refresh);
+    const moreBtn = $q('#uw-pack-more-btn'); const moreBox = $q('#uw-pack-more');
+    const showMore = (open) => { moreBox.style.display = open ? 'flex' : 'none'; moreBtn.setAttribute('aria-expanded', open ? 'true' : 'false'); moreBtn.textContent = open ? 'Less \u25B4' : 'More \u25BE'; };
+    moreBtn.addEventListener('click', () => showMore(moreBox.style.display === 'none'));
+    if (own && UW_PACKS_MORE.some((x) => x.toLowerCase() === own.name.toLowerCase())) showMore(true);
     $q('#uw-pack-chips').addEventListener('click', (e) => {
       const c = e.target.closest('[data-uw-pack]'); if (!c) return;
       if (c.dataset.uwPack === '__other') {
@@ -1359,7 +1380,11 @@
         if (UW_PACKS.some((x) => x.toLowerCase() === packName().toLowerCase())) nameEl.value = '';
         refresh(); nameEl.focus(); return;
       }
-      otherMode = false; nameEl.value = c.dataset.uwPack; refresh();
+      otherMode = false; nameEl.value = c.dataset.uwPack;
+      const known = UW_PACK_SIZE[c.dataset.uwPack.toLowerCase()];
+      if (known && !(Number(facEl.value) > 1) ) facEl.value = String(known);   // Dozen = 12, Pair = 2 ... still editable
+      refresh();
+      if (known) $q('#p-pk-cost').focus(); else facEl.focus();
     });
     $q('#uw-frac-chips').addEventListener('click', (e) => {
       const c = e.target.closest('[data-uw-frac]'); if (!c || c.disabled) return;
@@ -1741,7 +1766,7 @@
     const unitKit = ukOn ? window.UnitKit.bind(modal, {
       product: isEdit ? product : null,
       baseUnit: () => (modal.querySelector('#p-unit') || {}).value || 'piece',
-      generateBarcode: async () => { const used = await getUsedBarcodes(); const code = window.BarcodeLabels.generateCode(used); used.add(code); return code; },
+      generateBarcode: () => makeFreeBarcode(),
     }) : null;
 
     if (wf) window.WholesaleProductForm.bind(modal, { product: isEdit ? product : null });
@@ -1988,15 +2013,19 @@
         // New product with no barcode: the system creates one (also for variants without a barcode).
         const generated = { main: false, variants: new Set() };
         if (!isEdit) {
-          const used = new Set((await Promise.race([getUsedBarcodes(), new Promise((r) => setTimeout(() => r(null), 1500))])) || []); // a COPY: codes made here must not leak into the shared list
-          (payload.variants || []).forEach((v) => { if (v.barcode) used.add(String(v.barcode).trim()); });
-          if (payload.barcode) used.add(String(payload.barcode).trim());
-          (payload.units || []).forEach((u) => { if (u.barcode) used.add(String(u.barcode).trim()); });
+          // Every code already in this form counts as taken, so two blank variants never get the same generated code.
+          const taken = new Set();
+          (payload.variants || []).forEach((v) => { if (v.barcode) taken.add(String(v.barcode).trim()); });
+          if (payload.barcode) taken.add(String(payload.barcode).trim());
+          (payload.units || []).forEach((u) => { if (u.barcode) taken.add(String(u.barcode).trim()); });
           if (payload.variants) {
-            payload.variants.forEach((v, i) => { if (!v.barcode) { v.barcode = window.BarcodeLabels.generateCode(used); generated.variants.add(i); } });
+            for (let i = 0; i < payload.variants.length; i++) {
+              const v = payload.variants[i];
+              if (!v.barcode) { v.barcode = await makeFreeBarcode(taken); taken.add(v.barcode); generated.variants.add(i); }
+            }
             if (!payload.barcode) delete payload.barcode;
           } else if (!payload.barcode) {
-            payload.barcode = window.BarcodeLabels.generateCode(used);
+            payload.barcode = await makeFreeBarcode(taken);
             generated.main = true;
           }
         }
@@ -2054,18 +2083,23 @@
     }
   }
 
-  /** Create a product; if a generated barcode was taken meanwhile (another till), generate a new one and retry. */
+  /** Create a product; if a generated barcode was taken meanwhile (another till, an archived product), make a new one and retry. */
   async function createProductWithRetry(payload, generated) {
     for (let attempt = 0; ; attempt++) {
       try { return await window.Api.post('/products', payload); }
       catch (err) {
-        if (err && err.code === 'BARCODE_RETRY' && attempt < 2) continue; // the server just freed a deleted product's barcode: save again
-        const taken = /barcode/i.test(err.message || '') && /(exist|duplicate|already|taken|unique)/i.test(err.message || '');
+        if (err && err.code === 'BARCODE_RETRY' && attempt < 4) continue; // the server just freed a deleted product's barcode: save again
+        const taken = /barcode/i.test((err && err.message) || '') && /(exist|duplicate|already|taken|unique|used)/i.test((err && err.message) || '');
         const anyGenerated = generated && (generated.main || generated.variants.size);
-        if (!taken || attempt >= 2 || !anyGenerated) throw err;
-        const used = new Set(await getUsedBarcodes(true));
-        if (payload.variants) payload.variants.forEach((v, i) => { if (generated.variants.has(i)) v.barcode = window.BarcodeLabels.generateCode(used); });
-        else if (generated.main) payload.barcode = window.BarcodeLabels.generateCode(used);
+        if (!taken || attempt >= 5 || !anyGenerated) throw err;
+        const keep = new Set();
+        (payload.variants || []).forEach((v, i) => { if (v.barcode && !generated.variants.has(i)) keep.add(String(v.barcode).trim()); });
+        if (payload.variants) {
+          for (let i = 0; i < payload.variants.length; i++) {
+            if (!generated.variants.has(i)) continue;
+            payload.variants[i].barcode = await makeFreeBarcode(keep); keep.add(payload.variants[i].barcode);
+          }
+        } else if (generated.main) payload.barcode = await makeFreeBarcode();
       }
     }
   }

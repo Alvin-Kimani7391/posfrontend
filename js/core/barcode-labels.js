@@ -53,21 +53,44 @@
     return c.startsWith(SYSTEM_PREFIX) || LEGACY_PREFIXES.some((p) => c.startsWith(p));
   }
 
-  /** Next free in-store EAN-13: "2" + 11-digit running number + check digit. Always in the 200... family. */
-  function generateCode(used) {
-    let max = 0;
-    used.forEach((c) => {
-      // only the 200... family moves the counter: a 254... / other 2... code can no longer make new codes jump to 254...
-      if (typeof c === 'string' && c.startsWith(SYSTEM_PREFIX) && /^2\d{12}$/.test(c) && window.Barcode.isEan13(c)) max = Math.max(max, parseInt(c.slice(1, 12), 10));
-    });
-    let n = max + 1, code;
-    do {
-      if (n > MAX_SEQ) throw new Error('Barcode numbers are used up');
-      const body = '2' + String(n).padStart(11, '0');
-      code = body + window.Barcode.ean13CheckDigit(body);
-      n += 1;
-    } while (used.has(code));
-    used.add(code);
+  /** Every code "2" + 11 digits that starts with 200 has a running number below 1,000,000,000. */
+  const SEQ_LIMIT = 999999999;
+  const buildCode = (n) => { const body = '2' + String(n).padStart(11, '0'); return body + window.Barcode.ean13CheckDigit(body); };
+  const randomSeq = () => {
+    try {
+      if (window.crypto && window.crypto.getRandomValues) { const a = new Uint32Array(1); window.crypto.getRandomValues(a); return 1 + (a[0] % SEQ_LIMIT); }
+    } catch { /* fall back to Math.random */ }
+    return 1 + Math.floor(Math.random() * SEQ_LIMIT);
+  };
+
+  /**
+   * Next free in-store EAN-13: "2" + 11-digit running number + check digit (200... family).
+   * NEVER throws. It counts up from the highest ordinary number in use; if that range is full, or opts.random is set
+   * (used when many codes are taken by archived / deleted products the browser cannot see), it picks random free numbers.
+   * A code from a typed / imported 200... barcode with an unusually large number can no longer "use up" the range.
+   */
+  function generateCode(used, opts) {
+    const set = used || new Set();
+    if (!opts || !opts.random) {
+      let max = 0;
+      set.forEach((c) => {
+        // only ordinary running numbers move the counter; a huge typed / imported 200... code is kept out of the sequence
+        if (typeof c === 'string' && c.startsWith(SYSTEM_PREFIX) && /^2\d{12}$/.test(c) && window.Barcode.isEan13(c)) {
+          const seq = parseInt(c.slice(1, 12), 10);
+          if (seq <= MAX_SEQ) max = Math.max(max, seq);
+        }
+      });
+      for (let n = max + 1; n <= MAX_SEQ; n++) {
+        const code = buildCode(n);
+        if (!set.has(code)) { set.add(code); return code; }
+      }
+    }
+    for (let i = 0; i < 500; i++) {
+      const code = buildCode(randomSeq());
+      if (!set.has(code)) { set.add(code); return code; }
+    }
+    const code = buildCode(1 + (Date.now() % SEQ_LIMIT));   // practically unreachable
+    set.add(code);
     return code;
   }
 

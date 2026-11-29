@@ -619,7 +619,7 @@
     let product = null;
     const wrap = document.createElement('div');
     wrap.style.cssText = 'display:none;margin-top:6px';
-    wrap.innerHTML = '<select class="select" data-uk-unit aria-label="Unit"></select><span class="field-hint" data-uk-hint style="display:block"></span>';
+    wrap.innerHTML = `<label class="text-xs text-muted" style="display:block;margin-bottom:2px">${mode === 'receive' ? 'Received as' : 'Counted in'}</label><select class="select" data-uk-unit aria-label="${mode === 'receive' ? 'Received as' : 'Counted in'}"></select><span class="field-hint" data-uk-hint style="display:block;font-weight:600"></span>`;
     qtyInput.insertAdjacentElement('afterend', wrap);
     const sel = wrap.querySelector('[data-uk-unit]'); const hint = wrap.querySelector('[data-uk-hint]');
 
@@ -634,6 +634,7 @@
     }
 
     const baseName = () => (product && product.unit) || 'piece';
+    const plural = (n, q) => { const l = String(n || ''); return q === 1 || /^(kg|g|ml|litre|metre)$/i.test(l) ? l : (/(x|s|ch|sh)$/i.test(l) ? `${l}es` : `${l}s`); };
     const current = () => {
       const id = sel.value; if (!product || !id) return { id: null, name: baseName(), factor: 1, unit: null };
       const u = activeUnits(product).find((x) => String(x._id) === String(id));
@@ -643,7 +644,7 @@
 
     function refresh() {
       const u = current(); const q = num(qtyInput.value); const base = baseName();
-      hint.textContent = product && u.factor !== 1 && q > 0 ? `= ${fq(q * u.factor)} ${base}${mode === 'receive' ? ' added to stock' : ''}` : '';
+      hint.textContent = product && u.factor !== 1 && q > 0 ? `${fq(q)} ${plural(u.name, q)} \u00D7 ${fq(u.factor)} = ${fq(q * u.factor)} ${plural(base, q * u.factor)}${mode === 'receive' ? ' added to stock' : ''}` : '';
       if (costInput && costWrap) {
         const ch = costWrap.querySelector('[data-uk-cost-hint]'); const cost = num(costInput.value);
         updBox.parentElement.style.display = cost > 0 ? '' : 'none';
@@ -665,11 +666,15 @@
       product = p || null;
       const us = activeUnits(product).slice().sort((a, b) => num(b.factor) - num(a.factor));
       const serial = !!(product && product.trackSerialNumber);
-      sel.innerHTML = `<option value="">${esc(baseName())}</option>` + us.map((u) => `<option value="${esc(u._id)}">${esc(u.name)} (${esc(fq(u.factor))} ${esc(baseName())})</option>`).join('');
+      sel.innerHTML = us.map((u) => `<option value="${esc(u._id)}">${esc(plural(u.name, 2))} (1 ${esc(u.name)} = ${esc(fq(u.factor))} ${esc(baseName())})</option>`).join('')
+        + `<option value="">Single ${esc(plural(baseName(), 2))} (count them one by one)</option>`;
+      // Receiving: start on the wholesale pack (bale, packet, carton...) when the product has one, so "2 packs" is one tap.
+      if (mode === 'receive') { const pk = us.find((u) => u.code === 'PKT') || null; sel.value = pk ? String(pk._id) : ''; }
+      else sel.value = '';
       wrap.style.display = product && us.length && !serial ? '' : 'none';
       if (costWrap) costWrap.style.display = product && !serial ? '' : 'none';
       if (fractional()) { qtyInput.step = 'any'; qtyInput.min = '0.001'; qtyInput.setAttribute('inputmode', 'decimal'); }
-      if (costLabel) costLabel.textContent = costLabelOrig;
+      if (costLabel) { const cu = current(); costLabel.textContent = cu.id ? `Cost price per ${cu.name} (KES, optional)` : costLabelOrig; }
       refresh();
     }
     sel.addEventListener('change', () => {

@@ -188,7 +188,7 @@
 
     // barcode generator
     modal.querySelector('#pf-gen')?.addEventListener('click', async () => {
-      try { const { used } = await window.BarcodeLabels.loadCatalog(); el('barcode').value = window.BarcodeLabels.generateCode(used); } catch (e) { window.UI.toast.error(e.message); }
+      try { el('barcode').value = (window.BarcodeGuard ? await window.BarcodeGuard.generate() : window.BarcodeLabels.generateCode(new Set(), { random: true })); } catch (e) { window.UI.toast.error('Could not create a barcode: ' + e.message); }
     });
 
     modal.querySelector('[data-act="cancel"]').addEventListener('click', () => window.UI.closeModal());
@@ -239,7 +239,7 @@
         // 1 · the product
         if (!done.product) {
           let barcode = v('barcode');
-          if (!barcode && window.BarcodeLabels) { try { const { used } = await window.BarcodeLabels.loadCatalog(); barcode = window.BarcodeLabels.generateCode(used); } catch { /* optional */ } }
+          if (!barcode && window.BarcodeLabels) { try { barcode = (window.BarcodeGuard ? await window.BarcodeGuard.generate() : window.BarcodeLabels.generateCode(new Set(), { random: true })); } catch { /* optional */ } }
           const { data } = await window.Api.post('/products', { ...productBody, sku: v('sku') || sku(), ...(barcode ? { barcode } : {}), unit, productType: 'physical', trackInventory: true, trackBatch: true, trackExpiry: true });
           done.product = true; done.productId = data.product._id; done.created = data.product;
         } else if (!done.medicine) {

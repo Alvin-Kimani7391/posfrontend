@@ -176,7 +176,7 @@
       try {
         if (!done.productId) {
           let barcode = v('barcode');
-          if (!barcode && window.BarcodeLabels) { try { const { used } = await window.BarcodeLabels.loadCatalog(); barcode = window.BarcodeLabels.generateCode(used); } catch { /* optional */ } }
+          if (!barcode && window.BarcodeLabels) { try { barcode = (window.BarcodeGuard ? await window.BarcodeGuard.generate() : window.BarcodeLabels.generateCode(new Set(), { random: true })); } catch { /* optional */ } }
           const { data } = await window.Api.post('/products', { ...body, sku: v('sku') || sku(), ...(barcode ? { barcode } : {}), unit: 'bottle', productType: 'physical', trackInventory: true, trackBatch: feat('batchTracking') && !!v('batchNumber') });
           done.productId = data.product._id;
         } else {

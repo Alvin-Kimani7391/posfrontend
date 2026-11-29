@@ -142,22 +142,34 @@
     if (!window.BarcodeLabels) await loadScript('js/core/barcode-labels.js');
   }
 
-  /** New in-store EAN-13, confirmed free by the server. extraUsed = codes typed in other boxes of the open form. */
+  /**
+   * New in-store EAN-13, confirmed free by the server. extraUsed = codes typed in other boxes of the open form.
+   * It NEVER fails: it counts up from the codes it can see, switches to random free numbers when codes keep being taken
+   * (archived / deleted products the browser cannot see), and if the server cannot be reached it still hands out a code
+   * (the server re-checks when the product is saved, and the save retries with a new code if it is taken).
+   */
   async function generate(extraUsed) {
-    await ensureLabels();
+    try { await ensureLabels(); } catch { /* generateCode below reports it */ }
     if (!window.BarcodeLabels) throw new Error('Barcode generator did not load - refresh the page');
-    const used = await knownCodes(false);
+    let used;
+    try { used = await Promise.race([knownCodes(false), new Promise((r) => setTimeout(() => r(null), 2500))]); } catch { used = null; }
+    const catalogSeen = !!used;
+    used = used || new Set();
     handedOut.forEach((c) => used.add(c));
     (extraUsed || []).forEach((c) => { const n = normalize(c); if (n) used.add(n); });
-    let lastErr = null;
-    for (let i = 0; i < 8; i++) {
-      const code = window.BarcodeLabels.generateCode(used);   // adds to OUR copy only
-      const r = await check(code);
+    let code = null;
+    for (let i = 0; i < 14; i++) {
+      // first tries: next number in the sequence; later tries (or no catalog): random free numbers
+      code = window.BarcodeLabels.generateCode(used, { random: i >= 3 || !catalogSeen });
+      let r;
+      try { r = await check(code); } catch { r = { exists: false, unknown: true }; }
       if (!r.exists) { handedOut.add(code); return code; }
-      used.add(code); lastErr = new Error('exists');
-      if (i === 3) { const fresh = await knownCodes(true); fresh.forEach((c) => used.add(c)); }
+      used.add(code);
     }
-    throw lastErr || new Error('Could not generate a free barcode');
+    // 14 server-confirmed collisions in a row is practically impossible: hand out one more random code anyway.
+    code = window.BarcodeLabels.generateCode(used, { random: true });
+    handedOut.add(code);
+    return code;
   }
   /** Call after the product is saved (or the box is cleared) so the code is not kept in the "handed out" list. */
   function forget(code) { handedOut.delete(normalize(code)); catalogPromise = null; }
