@@ -28,6 +28,127 @@
     roll58: { label: 'Receipt roll 58 mm (long strip)', paper: 58, w: 48, h: 24 },
   };
   const esc = (v) => window.UI.escapeHtml(v == null ? '' : v);
+  /* Built-in barcode drawing (same code as js/core/barcode.js): the preview and printing no longer depend on that file being loaded / cached. */
+  const __bcHost = {};
+(function (window) {
+  const PATTERNS = [
+    '212222','222122','222221','121223','121322','131222','122213','122312','132212','221213','221312','231212','112232','122132','122231','113222','123122','123221','223211','221132','221231','213212','223112','312131','311222','321122','321221','312212','322112','322211','212123','212321','232121','111323','131123','131321','112313','132113','132311','211313','231113','231311','112133','112331','132131','113123','113321','133121','313121','211331','231131','213113','213311','213131','311123','311321','331121','312113','312311','332111','314111','221411','431111','111224','111422','121124','121421','141122','141221','112214','112412','122114','122411','142112','142211','241211','221114','413111','241112','134111','111242','121142','121241','114212','124112','124211','411212','421112','421211','212141','214121','412121','111143','111341','131141','114113','114311','411113','411311','113141','114131','311141','411131','211412','211214','211232','2331112',
+  ];
+  const START_B = 104, START_C = 105, CODE_B = 100, CODE_C = 99, STOP = 106;
+
+  function sanitize(text) {
+    return String(text == null ? '' : text).replace(/[^\x20-\x7E]/g, '?');
+  }
+
+  function encodeValues(text) {
+    const t = sanitize(text);
+    const out = [];
+    let set = null; // 'B' | 'C'
+    let i = 0;
+    const digitRun = (from) => { let n = 0; while (/\d/.test(t[from + n] || '')) n++; return n; };
+    while (i < t.length) {
+      const run = digitRun(i);
+      const atStart = set === null;
+      // Use C for 4+ digits (or 2+ when the whole string is digits and even length at the start).
+      const wantC = run >= 4 || (atStart && run === t.length && run >= 2 && run % 2 === 0);
+      if (wantC) {
+        const pairs = Math.floor(run / 2) * 2;
+        if (set !== 'C') { out.push(atStart ? START_C : CODE_C); set = 'C'; }
+        for (let k = 0; k < pairs; k += 2) out.push(parseInt(t.substr(i + k, 2), 10));
+        i += pairs;
+      } else {
+        if (set !== 'B') { out.push(atStart ? START_B : CODE_B); set = 'B'; }
+        out.push(t.charCodeAt(i) - 32);
+        i += 1;
+      }
+    }
+    if (!out.length) out.push(START_B);
+    let sum = out[0];
+    for (let k = 1; k < out.length; k++) sum += out[k] * k;
+    out.push(sum % 103, STOP);
+    return out;
+  }
+
+  function modules(text) {
+    return encodeValues(text).map((v) => PATTERNS[v]).join('');
+  }
+
+  /** Widths -> [x, width] bar rectangles in module units. */
+  function bars(text) {
+    const pat = modules(text);
+    const rects = []; let x = 0;
+    for (let i = 0; i < pat.length; i++) {
+      const w = Number(pat[i]);
+      if (i % 2 === 0) rects.push([x, w]);
+      x += w;
+    }
+    return { rects, width: x };
+  }
+
+  function svg(text, opts = {}) {
+    const module = opts.module || 2, height = opts.height || 40, quiet = opts.quiet == null ? 10 : opts.quiet;
+    const { rects, width } = bars(text);
+    const totalW = (width + quiet * 2) * module;
+    const path = rects.map(([x, w]) => `M${(x + quiet) * module} 0h${w * module}v${height}h${-w * module}z`).join('');
+    return `<svg xmlns="http://www.w3.org/2000/svg" class="${opts.className || 'barcode-svg'}" viewBox="0 0 ${totalW} ${height}" width="${opts.fluid ? '100%' : totalW}" height="${opts.fluid ? '100%' : height}" preserveAspectRatio="none" shape-rendering="crispEdges" role="img" aria-label="Barcode ${sanitize(text).replace(/"/g, '')}"><rect width="${totalW}" height="${height}" fill="#fff"/><path d="${path}" fill="#000"/></svg>`;
+  }
+
+
+  /* ---------------- EAN-13 (store-generated product codes) ---------------- */
+  const EAN_L = ['0001101','0011001','0010011','0111101','0100011','0110001','0101111','0111011','0110111','0001011'];
+  const EAN_G = ['0100111','0110011','0011011','0100001','0011101','0111001','0000101','0010001','0001001','0010111'];
+  const EAN_R = ['1110010','1100110','1101100','1000010','1011100','1001110','1010000','1000100','1001000','1110100'];
+  const EAN_PARITY = ['LLLLLL','LLGLGG','LLGGLG','LLGGGL','LGLLGG','LGGLLG','LGGGLL','LGLGLG','LGLGGL','LGGLGL'];
+
+  /** Check digit for the first 12 digits of an EAN-13. */
+  function ean13CheckDigit(body12) {
+    const d = String(body12).split('').map(Number);
+    let sum = 0;
+    for (let i = 0; i < 12; i++) sum += d[i] * (i % 2 === 0 ? 1 : 3);
+    return (10 - (sum % 10)) % 10;
+  }
+  function isEan13(code) {
+    const t = String(code == null ? '' : code).trim();
+    return /^\d{13}$/.test(t) && ean13CheckDigit(t.slice(0, 12)) === Number(t[12]);
+  }
+  /** 95-module bit string ('1' = bar) for a valid EAN-13. */
+  function ean13Bits(code) {
+    const t = String(code).trim();
+    const first = Number(t[0]);
+    let bits = '101';
+    for (let i = 1; i <= 6; i++) {
+      const n = Number(t[i]);
+      bits += EAN_PARITY[first][i - 1] === 'L' ? EAN_L[n] : EAN_G[n];
+    }
+    bits += '01010';
+    for (let i = 7; i <= 12; i++) bits += EAN_R[Number(t[i])];
+    return bits + '101';
+  }
+  function ean13Svg(code, opts = {}) {
+    const module = opts.module || 2, height = opts.height || 40;
+    const ql = opts.quietLeft == null ? 11 : opts.quietLeft, qr = opts.quietRight == null ? 7 : opts.quietRight;
+    const bits = ean13Bits(code);
+    const totalModules = bits.length + ql + qr;
+    const totalW = totalModules * module;
+    let path = '';
+    for (let i = 0; i < bits.length;) {
+      if (bits[i] === '1') {
+        let j = i; while (j < bits.length && bits[j] === '1') j++;
+        path += `M${(i + ql) * module} 0h${(j - i) * module}v${height}h${-(j - i) * module}z`;
+        i = j;
+      } else i++;
+    }
+    return `<svg xmlns="http://www.w3.org/2000/svg" class="${opts.className || 'barcode-svg'}" viewBox="0 0 ${totalW} ${height}" width="${opts.fluid ? '100%' : totalW}" height="${opts.fluid ? '100%' : height}" preserveAspectRatio="none" shape-rendering="crispEdges" role="img" aria-label="Barcode ${sanitize(code).replace(/"/g, '')}"><rect width="${totalW}" height="${height}" fill="#fff"/><path d="${path}" fill="#000"/></svg>`;
+  }
+  /** EAN-13 when the code is a valid EAN-13 (any scanner reads it), otherwise Code 128. */
+  function smartSvg(text, opts = {}) {
+    return isEan13(text) ? ean13Svg(text, opts) : svg(text, opts);
+  }
+
+  window.Barcode = { svg, encodeValues, modules, sanitize, ean13CheckDigit, isEan13, ean13Svg, smartSvg };
+  
+})(__bcHost);
+  const BC = __bcHost.Barcode;
 
   let contentEl;
   const state = { rows: [], selected: new Set(), search: '', categoryId: '', size: 'medium', media: 'sheet', copies: 1, showSku: true, showShop: prefShop(), mode: 'all', categories: [], businessName: '' };
@@ -433,7 +554,7 @@
     const shop = shopName(); const p = sheetPlan(sz, rows, shop);
     const vars = `--lb-w:${sz.w}mm;--lb-h:${sz.h}mm;--lb-px:${p.px}mm;--lb-py:${p.py}mm;--lb-g:${p.g}mm;--lb-nameH:${p.nameH.toFixed(2)}mm;--lb-pH:${p.pH.toFixed(2)}mm;--lb-fp:${p.fp.toFixed(2)}mm;--lb-fw:${p.fw.toFixed(2)}mm;--lb-fv:${p.fv.toFixed(2)}mm;--lb-fc:${p.fc.toFixed(2)}mm;--lb-codeH:${p.codeH.toFixed(2)}mm;--lb-fs:${p.fs.toFixed(2)}mm;--lb-shopH:${p.shopH.toFixed(2)}mm;--lb-bcMax:${p.bcMax.toFixed(1)}mm`;
     const svgs = new Map();
-    const bc = (code) => { if (!svgs.has(code)) svgs.set(code, window.Barcode.svg(code, { fluid: true, height: 40, module: 2, quiet: 8 })); return svgs.get(code); };
+    const bc = (code) => { if (!svgs.has(code)) svgs.set(code, BC.svg(code, { fluid: true, height: 40, module: 2, quiet: 8 })); return svgs.get(code); };
     const html = `<div class="lb-grid" style="${vars}">${cells.map((r) => {
       const fit = fitFont(String(r.name || ''), p.iw, p.nameH, p.prefFn, p.minFn); const f = fit.f;
       const cn = fit.ok ? 0 : Math.max(1, Math.floor((p.nameH + 0.01) / (f * LH)));
@@ -477,7 +598,7 @@
     const shop = shopName(); const p = rollPlan(roll, rows, shop);
     const vars = `--rl-w:${roll.w}mm;--rl-h:${roll.h}mm;--rl-px:${p.px}mm;--rl-py:${p.py}mm;--rl-g:${p.g}mm;--rl-infoW:${p.infoW.toFixed(2)}mm;--rl-nameH:${p.nameH.toFixed(2)}mm;--rl-pH:${p.pH.toFixed(2)}mm;--rl-fp:${p.fp.toFixed(2)}mm;--rl-fw:${p.fw.toFixed(2)}mm;--rl-fv:${p.fv.toFixed(2)}mm;--rl-fc:${p.fc.toFixed(2)}mm;--rl-codeH:${p.codeH.toFixed(2)}mm;--rl-fs:${p.fs.toFixed(2)}mm;--rl-shopH:${p.shopH.toFixed(2)}mm`;
     const svgs = new Map();
-    const bc = (code) => { if (!svgs.has(code)) svgs.set(code, window.Barcode.svg(code, { fluid: true, height: 40, module: 2, quiet: 8 })); return svgs.get(code); };
+    const bc = (code) => { if (!svgs.has(code)) svgs.set(code, BC.svg(code, { fluid: true, height: 40, module: 2, quiet: 8 })); return svgs.get(code); };
     const html = `<div class="rl-roll" style="${vars}">${cells.map((r) => {
       const fit = fitFont(String(r.name || ''), p.infoW, p.nameH, p.prefFn, p.minFn); const f = fit.f;
       const cn = fit.ok ? 0 : Math.max(1, Math.floor((p.nameH + 0.01) / (f * LH)));
@@ -501,6 +622,10 @@
   function renderPreview() {
     const box = document.getElementById('sl-pv'); const note = document.getElementById('sl-pv-note');
     if (!box) return;
+    try { renderPreviewNow(box, note); }
+    catch (err) { console.error(err); box.innerHTML = `<div class="text-sm" style="padding:12px;color:#b91c1c">Preview problem: ${esc(err && err.message ? err.message : 'unknown')}</div>`; }
+  }
+  function renderPreviewNow(box, note) {
     const rows = state.rows.length ? chosen() : [];
     if (!rows.length) { box.innerHTML = '<div class="text-muted text-sm" style="padding:12px">Select a product to see the label.</div>'; if (note) note.textContent = ''; return; }
     const sample = rows.slice(0, 400);
@@ -526,7 +651,7 @@
         <h2 class="pl-title">${esc(state.businessName)} - ${state.mode === 'discount' ? 'Special offers' : 'Shelf price list'}</h2>
         <div class="pl-sub">${esc(date)} · ${rows.length} ${state.mode === 'discount' ? 'discounted ' : ''}products</div>
         <table class="pl-table"><thead><tr><th>#</th><th>Product</th><th>Barcode</th><th class="pl-r">Price</th></tr></thead><tbody>
-        ${rows.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r.name)}${state.showSku && r.sku ? `<div class="pl-sku">${esc(r.sku)}</div>` : ''}</td><td class="pl-bc">${window.Barcode.svg(r.barcode, { height: 34, module: 1.6, quiet: 6 })}<div class="pl-code">${esc(r.barcode)}</div></td><td class="pl-r">${r.hasDiscount ? `<span class="pl-was">${window.UI.formatMoney(r.price)}</span><br>${window.UI.formatMoney(r.now)}<div class="pl-save">SAVE ${window.UI.formatMoney(r.discount)}</div>` : window.UI.formatMoney(r.price)}</td></tr>`).join('')}
+        ${rows.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r.name)}${state.showSku && r.sku ? `<div class="pl-sku">${esc(r.sku)}</div>` : ''}</td><td class="pl-bc">${BC.svg(r.barcode, { height: 34, module: 1.6, quiet: 6 })}<div class="pl-code">${esc(r.barcode)}</div></td><td class="pl-r">${r.hasDiscount ? `<span class="pl-was">${window.UI.formatMoney(r.price)}</span><br>${window.UI.formatMoney(r.now)}<div class="pl-save">SAVE ${window.UI.formatMoney(r.discount)}</div>` : window.UI.formatMoney(r.price)}</td></tr>`).join('')}
         </tbody></table>`;
       document.body.dataset.printMode = 'list';
     } else if (ROLLS[state.media]) {
