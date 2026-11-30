@@ -58,6 +58,7 @@
     return patch;
   }
   const isNet = (e) => !e || !e.status || e.status === 0 || e.status >= 500 || e.code === 'NETWORK_ERROR' || e.code === 'OFFLINE';
+  const putSeen = new Set(); // products whose save answer already refreshed the till
   const origPut = window.Api.put.bind(window.Api);
   window.Api.put = function (path, body, opts) {
     const m = /^\/products\/([^/?#]+)$/.exec(String(path));
@@ -69,8 +70,9 @@
       window.UI.toast.warning('Saved on this till. The product update uploads when the internet is back.');
       return { data: { queued: true, product: patch } };
     };
-    if (offline()) return Promise.resolve(queue());
-    return origPut(path, body, opts).catch((e) => { if (isNet(e)) return queue(); throw e; });
+    const done = (prod) => { try { window.SalesQE.refresh(id, prod || null); putSeen.add(id); } catch { /* ignore */ } };
+    if (offline()) { const r = queue(); done(r.data.product); return Promise.resolve(r); }
+    return origPut(path, body, opts).then((r) => { done(r && r.data && r.data.product); return r; }, (e) => { if (isNet(e)) { const r = queue(); done(r.data.product); return r; } throw e; });
   };
   let flushing = false;
   async function flush() {
@@ -103,13 +105,19 @@
       await window.ProductEditor.edit(pid, {
         product: hint,
         onDone: async () => {
+          if (putSeen.has(String(pid))) { putSeen.delete(String(pid)); return; } // already refreshed from the save answer, instantly
           let fresh = null;
           if (!offline()) { try { fresh = (await window.Api.get(`/products/${pid}`, undefined, { fresh: true })).data.product; } catch { /* use what we have */ } }
-          if (!fresh && hint) fresh = hint;
-          window.SalesQE.refresh(pid, fresh);
+          window.SalesQE.refresh(pid, fresh || null);
         },
       });
     } catch (err) { window.UI.toast.error(err.message || 'Could not open the product'); }
+  }
+
+  async function manageVariants(pid) {
+    if (!window.ProductEditor) { window.UI.toast.error('The product editor is still loading, try again in a moment'); return; }
+    if (offline()) { window.UI.toast.info('Variants can be added or changed when the till is online'); return; }
+    try { await window.ProductEditor.variants(pid, { onDone: () => window.SalesQE.refresh(pid) }); } catch (err) { window.UI.toast.error(err.message || 'Could not open the variants'); }
   }
 
   async function stockNow(product, variant) {
@@ -159,6 +167,7 @@
     const items = [];
     if (can('products.update') || !product) items.push(['edit', 'fa-pen-to-square', 'Edit product']);
     items.push(['stock', 'fa-boxes-stacked', 'View & adjust stock']);
+    if (can('products.update') && (!vid || true)) items.push(['variants', 'fa-layer-group', 'Variants: add / edit']);
     const m = document.createElement('div');
     m.className = 'qe-menu'; m.setAttribute('role', 'menu');
     const label = product ? `${product.name}${vid ? ' (variant)' : ''}` : 'Product';
@@ -178,7 +187,7 @@
       e.stopPropagation();
       const it = e.target.closest('.qe-i'); if (!it) return;
       closeMenu();
-      if (it.dataset.act === 'edit') editProduct(pid); else adjustStock(pid, vid);
+      if (it.dataset.act === 'edit') editProduct(pid); else if (it.dataset.act === 'variants') manageVariants(pid); else adjustStock(pid, vid);
     });
     document.addEventListener('keydown', onKey, true);
     window.addEventListener('resize', closeMenu);

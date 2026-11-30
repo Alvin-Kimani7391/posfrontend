@@ -1541,12 +1541,26 @@
         </div>
         <div class="form-row">
           <div class="field" style="margin-bottom: var(--space-2)">
+            <label>Variant name <span class="text-muted">(optional)</span></label>
+            <input class="input" name="v-name-${idx}" placeholder="e.g. Blue, Large" />
+          </div>
+          <div class="field" style="margin-bottom: var(--space-2)">
             <label>Attributes</label>
             <input class="input" name="v-attrs-${idx}" placeholder="Size: M, Color: Black" />
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="field" style="margin-bottom: var(--space-2)">
+            <label>Cost price (KES)</label>
+            <input class="input" name="v-cost-${idx}" type="number" step="0.01" min="0" placeholder="0" />
           </div>
           <div class="field" style="margin-bottom: var(--space-2)">
             <label>Selling price (KES)</label>
             <input class="input" name="v-price-${idx}" type="number" step="0.01" min="0" required />
+          </div>
+          <div class="field" style="margin-bottom: var(--space-2)">
+            <label>Opening stock <span class="text-muted">(optional)</span></label>
+            <input class="input" name="v-stock-${idx}" type="number" step="any" min="0" placeholder="0" />
           </div>
         </div>
         ${window.AppShell.hasFeature('wholesalePricing') ? `
@@ -1558,6 +1572,17 @@
         <button type="button" class="btn btn-ghost btn-sm" data-action="remove-variant-row">${window.Icons.get('trash')} Remove</button>
       </div>
     `;
+  }
+
+  /** A variant's own name is kept as the attribute "Name", so it shows everywhere the variant shows (till, receipts, labels, inventory). */
+  const variantNameOf = (v) => { const a = (v && v.attributes) || {}; const k = Object.keys(a).find((x) => x.toLowerCase() === 'name'); return k ? a[k] : ''; };
+  const attrsWithName = (attrs, name) => { const out = {}; Object.keys(attrs || {}).forEach((k) => { if (k.toLowerCase() !== 'name') out[k] = attrs[k]; }); if (name && name.trim()) out.Name = name.trim(); return out; };
+  /** Receive opening stock for one variant (Inventory > Receive stock, for that variant only). */
+  async function receiveVariantStock(productId, variantId, qty, costPrice) {
+    const branchId = window.AppShell.getActiveBranchId();
+    if (!(qty > 0)) return;
+    if (!branchId) throw new Error('select a branch first');
+    await window.Api.post('/inventory/receive', { branchId, productId, variantId, quantity: qty, costPrice: costPrice || undefined, reason: 'Initial stock' });
   }
 
   function parseAttributes(text) {
@@ -2056,10 +2081,11 @@
             return {
               sku: row.querySelector(`[name="v-sku-${idx}"]`).value,
               barcode: row.querySelector(`[name="v-barcode-${idx}"]`).value || undefined,
-              attributes: parseAttributes(row.querySelector(`[name="v-attrs-${idx}"]`).value),
+              attributes: attrsWithName(parseAttributes(row.querySelector(`[name="v-attrs-${idx}"]`).value), row.querySelector(`[name="v-name-${idx}"]`).value),
               sellingPrice: row.querySelector(`[name="v-price-${idx}"]`).value,
               wholesalePrice: row.querySelector(`[name="v-wprice-${idx}"]`)?.value || undefined,
-              costPrice: raw.costPrice,
+              costPrice: row.querySelector(`[name="v-cost-${idx}"]`).value !== '' ? row.querySelector(`[name="v-cost-${idx}"]`).value : raw.costPrice, // each variant has its own cost
+              _stock: Number(row.querySelector(`[name="v-stock-${idx}"]`).value) || 0,
             };
           });
           delete payload.sellingPrice; // variants carry their own prices when present
@@ -2069,6 +2095,9 @@
       const btn = document.getElementById('product-save-btn'); // already showing the loader (started on click)
 
       try {
+        // Each variant's opening stock is received after the product exists; it is not part of the product payload.
+        const variantStocks = (payload.variants || []).map((v) => ({ sku: String(v.sku || '').trim().toUpperCase(), qty: v._stock || 0, cost: v.costPrice }));
+        (payload.variants || []).forEach((v) => { delete v._stock; });
         // New product with no barcode: the system creates one (also for variants without a barcode).
         const generated = { main: false, variants: new Set() };
         if (!isEdit) {
@@ -2107,6 +2136,15 @@
               } catch (stockErr) {
                 window.UI.toast.warning(`Product saved, but the stock was not added (${stockErr.message}). Use Inventory > Receive stock.`);
               }
+            }
+          }
+          if (variantStocks.some((x) => x.qty > 0) && !(created && created.queued)) {
+            const made = (created && created.data && (created.data.product || created.data).variants) || [];
+            for (const x of variantStocks) {
+              if (!(x.qty > 0)) continue;
+              const mv = made.find((m) => String(m.sku || '').toUpperCase() === x.sku);
+              try { if (!mv) throw new Error('variant id missing'); await receiveVariantStock(created.data.product ? created.data.product._id : created.data._id, mv._id, x.qty, x.cost); }
+              catch (e) { window.UI.toast.warning(`Variant ${x.sku} saved, but its stock was not added (${e.message}). Use Inventory > Receive stock.`); }
             }
           }
           const printBox = modal.querySelector('#p-print-sticker');
@@ -2169,7 +2207,7 @@
   function openVariantsModal(product) {
     const modal = window.UI.openModal({
       title: `Variants - ${product.name}`,
-      maxWidth: '600px',
+      maxWidth: '980px',
       bodyHtml: `<div id="variants-list"></div>`,
       footerHtml: `<button class="btn btn-secondary" data-action="close">Close</button>`,
     });
@@ -2183,15 +2221,18 @@
     listEl.innerHTML = `
       <div class="table-wrap" style="margin-bottom: var(--space-4)">
         <table class="table">
-          <thead><tr><th>SKU</th><th>Attributes</th><th>Price</th>${wholesaleAllowed(product) ? '<th>Wholesale</th>' : ''}<th>Status</th><th></th></tr></thead>
+          <thead><tr><th>Name</th><th>SKU</th><th>Attributes</th>${canSeeCost() ? '<th>Cost</th>' : ''}<th>Selling</th><th>Stock</th>${wholesaleAllowed(product) ? '<th>Wholesale</th>' : ''}<th>Status</th><th></th></tr></thead>
           <tbody>
             ${product.variants.map((v) => `
-              <tr data-id="${v._id}">
-                <td class="text-sm">${window.UI.escapeHtml(v.sku)}</td>
-                <td class="text-sm">${window.UI.escapeHtml(variantAttrsText(v))}</td>
+              <tr data-id="${v._id}" data-attrs="${window.UI.escapeHtml(JSON.stringify(v.attributes || {}))}">
+                <td><input class="input" style="width:130px; height:34px" data-variant-name="${v._id}" value="${window.UI.escapeHtml(variantNameOf(v))}" placeholder="Variant name" /></td>
+                <td class="text-sm">${window.UI.escapeHtml(v.sku)}${v.barcode ? `<div class="text-xs text-muted">${window.UI.escapeHtml(v.barcode)}</div>` : ''}</td>
+                <td class="text-sm">${window.UI.escapeHtml(variantAttrsText({ attributes: attrsWithName(v.attributes, '') }))}</td>
+                ${canSeeCost() ? `<td><input class="input" style="width:100px; height:34px" data-variant-cost="${v._id}" type="number" step="0.01" min="0" value="${v.costPrice != null ? v.costPrice : ''}" /></td>` : ''}
                 <td>
                   <input class="input" style="width:110px; height:34px" data-variant-price="${v._id}" type="number" step="0.01" min="0" value="${v.sellingPrice}" />
                 </td>
+                <td class="text-sm"><span data-variant-stock="${v._id}" class="text-muted">...</span>${window.StockFix ? ` <button type="button" class="btn btn-ghost btn-sm" data-action="variant-stock" title="Receive / adjust this variant's stock">Stock</button>` : ''}</td>
                 ${wholesaleAllowed(product) ? `<td>
                   <input class="input" style="width:110px; height:34px" data-variant-wprice="${v._id}" type="number" step="0.01" min="0" value="${v.wholesalePrice || ''}" placeholder="${product.wholesalePrice || '-'}" title="Empty = use the product's wholesale price" />
                 </td>` : ''}
@@ -2207,8 +2248,12 @@
       </div>
       <form id="add-variant-form">
         <div class="form-row">
+          <div class="field"><label>Variant name <span class="text-muted">(optional)</span></label><input class="input" name="vname" placeholder="e.g. Blue, Large" /></div>
           <div class="field"><label>SKU</label><input class="input" name="sku" required /></div>
+        </div>
+        <div class="form-row">
           <div class="field"><label>Attributes</label><input class="input" name="attrsText" placeholder="Size: L, Color: Red" /></div>
+          <div class="field"><label>Cost price (KES)</label><input class="input" name="costPrice" type="number" step="0.01" min="0" placeholder="0" /></div>
         </div>
         <div class="form-row">
           <div class="field">
@@ -2220,6 +2265,7 @@
             </div>
           </div>
           <div class="field"><label>Selling price (KES)</label><input class="input" name="sellingPrice" type="number" step="0.01" min="0" required /></div>
+          <div class="field"><label>Opening stock <span class="text-muted">(optional)</span></label><input class="input" name="openStock" type="number" step="any" min="0" placeholder="0" /></div>
         </div>
         ${wholesaleAllowed(product) ? `<div class="field"><label>Wholesale price (KES) <span class="text-muted">(optional)</span></label><input class="input" name="wholesalePrice" type="number" step="0.01" min="0" style="max-width:200px" /></div>` : ''}
         <button type="submit" class="btn btn-primary btn-sm">${window.Icons.get('plus')} Add variant</button>
@@ -2232,16 +2278,34 @@
     { const bi = listEl.querySelector('#add-variant-form [name="barcode"]'); const sb = document.createElement('button'); sb.type = 'button'; sb.className = 'btn btn-ghost btn-sm'; sb.style.marginTop = '4px'; sb.textContent = 'Use the product barcode';
       sb.disabled = !product.barcode; sb.addEventListener('click', () => { bi.value = product.barcode || ''; bi.dispatchEvent(new Event('input', { bubbles: true })); }); bi.closest('.field').appendChild(sb); }
 
+    // current stock of every variant (one request), and the Stock button (receive / adjust that variant) when the till's stock window is available
+    (async () => {
+      try {
+        const { data } = await window.Api.get('/inventory', { branchId: window.AppShell.getActiveBranchId(), page: 1, limit: 100, search: product.sku || product.name }, { background: true });
+        const got = new Map();
+        (data.items || []).forEach((r) => { const pid = String((r.productId && r.productId._id) || r.productId); const vid = String((r.variantId && r.variantId._id) || r.variantId || ''); if (pid === String(product._id) && vid) got.set(vid, Number(r.quantity) || 0); });
+        product.variants.forEach((v) => { const el = listEl.querySelector(`[data-variant-stock="${v._id}"]`); if (el) { el.className = ''; el.textContent = String(got.get(String(v._id)) || 0); el.dataset.qty = String(got.get(String(v._id)) || 0); } });
+      } catch { listEl.querySelectorAll('[data-variant-stock]').forEach((el) => { el.textContent = '-'; }); }
+    })();
+    listEl.querySelectorAll('[data-action="variant-stock"]').forEach((btn) => btn.addEventListener('click', () => {
+      const tr = btn.closest('tr'); const v = product.variants.find((x) => String(x._id) === tr.dataset.id); const el = tr.querySelector('[data-variant-stock]');
+      window.StockFix.open({ product, variant: v, needed: 0, available: Number(el && el.dataset.qty) || 0, offline: !!window.Connectivity && !window.Connectivity.isOnline(), manual: true }).then(() => renderVariantsList(modal, product));
+    }));
+
     listEl.querySelectorAll('[data-action="save-variant"]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const id = btn.closest('tr').dataset.id;
         const price = listEl.querySelector(`[data-variant-price="${id}"]`).value;
         const wEl = listEl.querySelector(`[data-variant-wprice="${id}"]`);
         const body = { sellingPrice: price };
+        const nmEl = listEl.querySelector(`[data-variant-name="${id}"]`); const coEl = listEl.querySelector(`[data-variant-cost="${id}"]`);
+        if (nmEl) { let cur = {}; try { cur = JSON.parse(btn.closest('tr').dataset.attrs || '{}'); } catch { cur = {}; } body.attributes = attrsWithName(cur, nmEl.value); }
+        if (coEl && coEl.value !== '') body.costPrice = coEl.value;
         if (wEl) body.wholesalePrice = wEl.value === '' ? null : wEl.value; // null clears it (falls back to the product's)
         try {
           await window.Api.put(`/products/${product._id}/variants/${id}`, body);
           window.UI.toast.success('Variant updated');
+          try { const { data } = await window.Api.get(`/products/${product._id}`); renderVariantsList(modal, data.product); } catch { /* keep the table as it is */ }
         } catch (err) {
           window.UI.toast.error(err.message);
         }
@@ -2270,14 +2334,21 @@
       const raw = window.UI.serializeForm(form);
       try {
         if (!raw.barcode) raw.barcode = await window.BarcodeGuard.generate(); // no barcode typed: create one (confirmed free)
-        await window.Api.post(`/products/${product._id}/variants`, {
+        const addRes = await window.Api.post(`/products/${product._id}/variants`, {
           sku: raw.sku,
           barcode: raw.barcode || undefined,
-          attributes: parseAttributes(raw.attrsText),
+          attributes: attrsWithName(parseAttributes(raw.attrsText), raw.vname),
+          costPrice: raw.costPrice !== '' && raw.costPrice != null ? raw.costPrice : undefined,
           sellingPrice: raw.sellingPrice,
           wholesalePrice: raw.wholesalePrice || undefined,
         });
         window.UI.toast.success('Variant added');
+        const openQty = Number(raw.openStock) || 0;
+        if (openQty > 0) {
+          const nv = addRes && addRes.data && (addRes.data.variant || addRes.data);
+          try { if (!nv || !nv._id) throw new Error('variant id missing'); await receiveVariantStock(product._id, nv._id, openQty, raw.costPrice); window.UI.toast.success('Variant stock added'); }
+          catch (se) { window.UI.toast.warning(`Variant saved, but its stock was not added (${se.message}). Use the Stock button or Inventory > Receive stock.`); }
+        }
         const { data } = await window.Api.get(`/products/${product._id}`);
         renderVariantsList(modal, data.product);
       } catch (err) {

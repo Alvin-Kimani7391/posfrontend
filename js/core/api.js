@@ -232,7 +232,34 @@
   const withOpts = (o = {}) => ({ headers: o.headers, background: o.background, timeoutMs: o.timeoutMs });
 
   /** Clear the saved read copies as soon as a change is sent, and again when it succeeds. */
-  function clearSavedThen(promise) { clearSaved(); promise.then(clearSaved, () => {}); return promise; }
+  function clearSavedThen(promise, path) {
+    clearSaved();
+    promise.then((res) => { clearSaved(); if (path) noteCatalogChange(path, res); }, () => {});
+    return promise;
+  }
+
+  /* ------------------------------------------------------------------ *
+   * LIVE CATALOG: when a product is added / changed / archived, other screens (Shelf labels, a second tab...) hear about it at
+   * once: a revision stamp + the changed product are kept in localStorage and announced on a BroadcastChannel.
+   * ------------------------------------------------------------------ */
+  const REV_KEY = 'pos.catalog.rev'; const RECENT_KEY = 'pos.catalog.recent';
+  function noteCatalogChange(path, res) {
+    try {
+      if (!/^\/products(\/|\?|$)/.test(String(path))) return;
+      if (/\/(barcode-check|check-barcode|import|preview)/.test(String(path))) return;
+      const t = Date.now();
+      const prod = res && res.data && (res.data.product || null);
+      if (prod && prod._id) {
+        let list = []; try { list = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]'); } catch { list = []; }
+        list = list.filter((x) => x && x.t > t - 10 * 60 * 1000 && String(x.product._id) !== String(prod._id));
+        list.unshift({ t, product: prod });
+        try { localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 30))); } catch { /* storage full: the revision alone still forces a refresh */ }
+      }
+      localStorage.setItem(REV_KEY, String(t));
+      if (window.BroadcastChannel) { const bc = new BroadcastChannel('pos-catalog'); bc.postMessage({ rev: t, id: prod && prod._id }); bc.close(); }
+      window.dispatchEvent(new CustomEvent('pos:catalog-changed', { detail: { rev: t, product: prod } }));
+    } catch { /* never break a save because of this */ }
+  }
 
   /** Sign-out that never waits: the server call is sent in the background (keepalive survives the page change). */
   function logoutFast() {
@@ -267,10 +294,10 @@
       body,
       ...withOpts(opts),
       headers: { ...(opts?.headers || {}), ...(opts?.idempotencyKey ? { 'Idempotency-Key': opts.idempotencyKey } : {}) },
-    })),
-    put: (path, body, opts) => clearSavedThen(request('PUT', path, { body, ...withOpts(opts) })),
-    patch: (path, body, opts) => clearSavedThen(request('PATCH', path, { body, ...withOpts(opts) })),
-    delete: (path, opts) => clearSavedThen(request('DELETE', path, withOpts(opts))),
+    }), path),
+    put: (path, body, opts) => clearSavedThen(request('PUT', path, { body, ...withOpts(opts) }), path),
+    patch: (path, body, opts) => clearSavedThen(request('PATCH', path, { body, ...withOpts(opts) }), path),
+    delete: (path, opts) => clearSavedThen(request('DELETE', path, withOpts(opts)), path),
     /** multipart upload (screenshots). `formData` is a FormData instance. */
     upload: (path, formData, method = 'POST') => clearSavedThen(request(method, path, { formData })),
   };

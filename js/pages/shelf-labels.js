@@ -52,14 +52,17 @@
       if (sel) sel.innerHTML = '<option value="">All categories</option>' + cats.map((c) => `<option value="${c._id}">${esc(c.name)}</option>`).join('');
     });
 
-    // 1) saved copy from a moment ago: show it instantly
+    // 1) saved copy from a moment ago: show it instantly (never one older than the last product change: that was the "new product is missing" problem)
     const cached = readCache();
     if (cached) { setRows(cached, true); }
+    else if (recentProducts().length) { setRows([], true); } // products added / edited a moment ago are shown at once, before any download
+    startLive();
     // 2) fresh copy: first page at once, the other pages in parallel
     try {
       const fresh = await loadAllProducts((partial) => { if (!cached) setRows(partial, false); });
       setRows(fresh, false);
       writeCache(fresh);
+      lastSync = Date.now();
     } catch (err) {
       if (!state.rows.length) { loading = false; contentEl.innerHTML = `<div class="card"><div class="card-body">${esc(err.message || 'Could not load products')}</div></div>`; return; }
     }
@@ -67,10 +70,66 @@
     renderBody();
   }
 
+  /* ---------------- live catalog: a product added / edited anywhere shows here at once ---------------- */
+  const REV_KEY = 'pos.catalog.rev'; const RECENT_KEY = 'pos.catalog.recent';
+  let lastSync = 0;
+  const readRev = () => { try { return Number(localStorage.getItem(REV_KEY)) || 0; } catch { return 0; } };
+  function recentProducts() {
+    try { const t = Date.now() - 10 * 60 * 1000; return JSON.parse(localStorage.getItem(RECENT_KEY) || '[]').filter((x) => x && x.t > t && x.product && x.product._id).map((x) => x.product); }
+    catch { return []; }
+  }
+  /** The newest copy of every product changed in the last minutes goes in front of the (possibly older) downloaded list. */
+  function applyRecent(rows) {
+    const rec = recentProducts(); if (!rec.length) return rows;
+    const ids = new Set(rec.map((p) => String(p._id)));
+    const kept = rows.filter((r) => !ids.has(String(r.id).split(':')[0]));
+    const add = []; rec.forEach((p) => { if (p.status && p.status !== 'active') return; add.push(...flatten([p])); });
+    return add.concat(kept);
+  }
+  let refreshing = false; let again = false;
+  async function refresh(manual) {
+    if (refreshing) { again = true; return; }
+    refreshing = true;
+    const btn = document.getElementById('sl-refresh');
+    if (btn) { btn.disabled = true; btn.classList.add('sl-spin'); }
+    if (manual) { loading = !state.rows.length; renderBody(); }
+    try {
+      const [fresh, cats] = await Promise.all([loadAllProducts(), manual ? loadCategories() : Promise.resolve(null)]);
+      if (cats) { state.categories = cats; const sel = document.getElementById('sl-cat'); if (sel) { const cur = sel.value; sel.innerHTML = '<option value="">All categories</option>' + cats.map((c) => `<option value="${c._id}">${esc(c.name)}</option>`).join(''); sel.value = cur; } }
+      loading = false; setRows(fresh, false); writeCache(fresh); lastSync = Date.now();
+      if (manual) window.UI.toast.success(`Products refreshed (${state.rows.length})`);
+    } catch (err) {
+      loading = false; renderBody();
+      if (manual) window.UI.toast.error(err.message || 'Could not refresh. Check the internet and try again.');
+    } finally {
+      refreshing = false;
+      if (btn) { btn.disabled = false; btn.classList.remove('sl-spin'); }
+      if (again) { again = false; refresh(false); }
+    }
+  }
+  function onCatalogChanged() {
+    setRows(state.rows, false);   // the changed product is on screen immediately...
+    refresh(false);               // ...and the full list is reconciled in the background
+  }
+  function startLive() {
+    try { if (window.BroadcastChannel) { const bc = new BroadcastChannel('pos-catalog'); bc.onmessage = onCatalogChanged; } } catch { /* ignore */ }
+    window.addEventListener('storage', (e) => { if (e.key === REV_KEY) onCatalogChanged(); });
+    window.addEventListener('pos:catalog-changed', onCatalogChanged);
+    const check = () => { if (!document.hidden && readRev() > lastSync) onCatalogChanged(); };
+    document.addEventListener('visibilitychange', check);
+    window.addEventListener('focus', check);
+    setInterval(() => { if (!document.hidden && Date.now() - lastSync > 90 * 1000) refresh(false); }, 30 * 1000); // keeps the list live even without an event
+  }
+
   function setRows(rows, fromCache) {
+    rows = applyRecent(rows);
+    const prevIds = new Set(state.rows.map((r) => r.id));
     state.rows = rows;
     if (!touched) state.selected = new Set(rows.map((r) => r.id));
-    else { const ids = new Set(rows.map((r) => r.id)); state.selected.forEach((id) => { if (!ids.has(id)) state.selected.delete(id); }); }
+    else {
+      const ids = new Set(rows.map((r) => r.id)); state.selected.forEach((id) => { if (!ids.has(id)) state.selected.delete(id); });
+      if (prevIds.size) rows.forEach((r) => { if (!prevIds.has(r.id)) state.selected.add(r.id); }); // a brand-new product is selected for printing
+    }
     if (fromCache) loading = false; // a saved copy is complete enough to print from while the fresh one loads
     renderBody();
   }
@@ -78,11 +137,11 @@
   function readCache() {
     try {
       const o = JSON.parse(sessionStorage.getItem(CACHE_KEY) || 'null');
-      if (o && Date.now() - o.t < CACHE_MS && Array.isArray(o.rows) && o.rows.length) return o.rows;
+      if (o && Date.now() - o.t < CACHE_MS && o.t >= readRev() && Array.isArray(o.rows) && o.rows.length) return o.rows;
     } catch { /* no saved copy */ }
     return null;
   }
-  function writeCache(rows) { try { sessionStorage.setItem(CACHE_KEY, JSON.stringify({ t: Date.now(), rows })); } catch { /* too big / blocked: fine */ } }
+  function writeCache(rows) { try { if (readRev() > Date.now()) return; sessionStorage.setItem(CACHE_KEY, JSON.stringify({ t: Date.now(), rows })); } catch { /* too big / blocked: fine */ } }
 
   async function loadCategories() {
     try { const { data } = await window.Api.get('/categories'); return data.categories || []; }
@@ -147,7 +206,8 @@
     contentEl.innerHTML = `
       <div class="card" style="margin-bottom:var(--space-4)"><div class="card-body">
         <div class="sl-controls">
-          <input class="input" id="sl-search" placeholder="Search name, SKU or barcode" />
+          <div class="sl-searchbox"><input class="input" id="sl-search" placeholder="Scan or search name, SKU or barcode" autocomplete="off" /><button type="button" class="sl-x" id="sl-clear" aria-label="Clear search" title="Clear" hidden>&times;</button></div>
+          <button type="button" class="btn btn-secondary" id="sl-refresh" title="Load the newest products now"><svg class="sl-rf" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg> Refresh</button>
           <select class="select" id="sl-cat"><option value="">All categories</option>${state.categories.map((c) => `<option value="${c._id}">${esc(c.name)}</option>`).join('')}</select>
           <select class="select" id="sl-media" title="Paper to print on">
             <option value="sheet" ${state.media === 'sheet' ? 'selected' : ''}>Sheet / A4 (grid of labels)</option>
@@ -217,7 +277,8 @@
     el.textContent = loading && !total ? 'Loading products…' : `${n} of ${total} ${state.mode === 'discount' ? 'discounted ' : ''}products selected${loading ? ' (still loading…)' : ''}`; }
 
   function bind() {
-    document.getElementById('sl-search').addEventListener('input', window.UI.debounce((e) => { state.search = e.target.value.trim().toLowerCase(); shown = SHOW_STEP; renderBody(); }, 120));
+    bindSearch();
+    document.getElementById('sl-refresh').addEventListener('click', () => refresh(true));
     document.getElementById('sl-cat').addEventListener('change', (e) => { state.categoryId = e.target.value; shown = SHOW_STEP; renderBody(); });
     document.getElementById('sl-mode').addEventListener('change', (e) => { state.mode = e.target.value; shown = SHOW_STEP; renderBody(); });
     document.getElementById('sl-size').addEventListener('change', (e) => { state.size = e.target.value; renderPreview(); });
@@ -247,6 +308,56 @@
     document.getElementById('sl-print-labels').addEventListener('click', () => print('labels'));
   }
 
+
+  /* ---------------- search box: a new scan REPLACES the old code, and an x clears it ---------------- */
+  function bindSearch() {
+    const input = document.getElementById('sl-search'); const x = document.getElementById('sl-clear');
+    const apply = () => { state.search = input.value.trim().toLowerCase(); shown = SHOW_STEP; x.hidden = !input.value; renderBody(); };
+    const applyLater = window.UI.debounce(apply, 100);
+    let lastKey = 0; let burstBase = ''; let burstN = 0; let fast = 0;
+    input.addEventListener('keydown', (e) => {
+      const now = performance.now();
+      if (e.key === 'Enter') { e.preventDefault(); apply(); input.select(); return; } // after a scan, the next scan starts on a selected (so replaced) text
+      if (e.key === 'Escape') { input.value = ''; apply(); return; }
+      if (e.key.length !== 1 || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (now - lastKey > 120) { burstBase = input.value; burstN = 0; fast = 0; } // a new burst of keys begins
+      else if (now - lastKey < 45) fast += 1;
+      lastKey = now;
+    });
+    input.addEventListener('input', (e) => {
+      // A scanner types very fast. When such a burst starts on top of an old code, keep only the new code.
+      const typed = e.data || '';
+      if (e.inputType === 'insertText' && typed.length === 1) {
+        burstN += 1;
+        if (burstN === 4 && fast >= 3 && burstBase && input.value.startsWith(burstBase)) { input.value = input.value.slice(burstBase.length); burstBase = ''; }
+      } else if ((e.inputType === 'insertFromPaste' || typed.length >= 6) && input.value.length > typed.length && typed) { input.value = typed; } // pasted / chunked scan: replace, never append
+      x.hidden = !input.value;
+      applyLater();
+    });
+    input.addEventListener('focus', () => { if (input.value) input.select(); });
+    x.addEventListener('click', () => { input.value = ''; apply(); input.focus(); });
+  }
+
+  /* Print ALL: asked in a window so nobody prints every label by mistake. */
+  function confirmPrintAll(count, copies, what) {
+    return new Promise((resolve) => {
+      let done = false;
+      const total = count * copies;
+      const modal = window.UI.openModal({
+        title: `Print all ${what}?`,
+        maxWidth: '460px',
+        bodyHtml: `<p style="margin:0 0 8px">You are about to print <b>ALL ${count} products</b>${copies > 1 ? ` x ${copies} copies = <b>${total}</b> ${what}` : ''}.</p>
+          <p class="text-sm text-muted" style="margin:0">This can use a lot of paper and take long. To print only some, choose Cancel, then tick the products you want or search for them.</p>`,
+        footerHtml: '<button class="btn btn-secondary" data-pa="no">Cancel</button><button class="btn btn-primary" data-pa="yes">Yes, print all</button>',
+      });
+      const fin = (v) => { if (done) return; done = true; try { window.UI.closeModal(); } catch { /* ignore */ } resolve(v); };
+      modal.querySelector('[data-pa="no"]').addEventListener('click', () => fin(false));
+      modal.querySelector('[data-pa="yes"]').addEventListener('click', () => fin(true));
+      setTimeout(() => { const b = modal.querySelector('[data-pa="no"]'); if (b) b.focus(); }, 30);
+      const obs = new MutationObserver(() => { if (!document.body.contains(modal)) { obs.disconnect(); fin(false); } });
+      obs.observe(document.body, { childList: true, subtree: true });
+    });
+  }
 
   /* ---------------- label layout engine (no overlap) ---------------- */
   const LH = 1.15;
@@ -398,10 +509,13 @@
   }
 
   /* ---------------- printing ---------------- */
-  function print(mode) {
+  async function print(mode) {
     const rows = chosen();
-    if (loading) { window.UI.toast.info('Products are still loading - try again in a moment'); return; }
+    if (loading && !rows.length) { window.UI.toast.info('Products are still loading - try again in a moment'); return; }
     if (!rows.length) { window.UI.toast.error(state.mode === 'discount' ? 'No discounted products selected' : 'Select at least one product'); return; }
+    // Everything selected, no search / category narrowing it: ask first (a mis-click must not print the whole shop).
+    const allOfShop = rows.length > 1 && rows.length === state.rows.length;
+    if (allOfShop && !(await confirmPrintAll(rows.length, mode === 'list' ? 1 : state.copies, mode === 'list' ? 'price list rows' : 'shelf labels'))) return;
     let pageStyle = null;
     let area = document.getElementById('print-area');
     if (!area) { area = document.createElement('div'); area.id = 'print-area'; document.body.appendChild(area); }

@@ -4905,17 +4905,26 @@
     isOffline: () => isOfflineNow(),
     /** Make the till pick up a changed product: reload the search list and refresh every cart line of it. */
     refresh(productId, fresh) {
-      try { retailIndex.invalidate(); retailIndex.load(); } catch { /* ignore */ }
-      state.cart.forEach((l) => {
-        if (!l.product || String(l.product._id) !== String(productId)) return;
-        if (fresh) {
-          Object.assign(l.product, fresh, { _id: l.product._id });
-          if (l.variant && Array.isArray(fresh.variants)) { const nv = fresh.variants.find((v) => String(v._id) === String(l.variant._id)); if (nv) Object.assign(l.variant, nv); }
-        }
-      });
+      const id = String(productId);
+      const cur = qeReg.get(id) || null;
+      // A NEW object (so the search list re-indexes the new name / barcode) built from what we had + what the server / the edit returned.
+      const merged = Object.assign({}, cur || {}, fresh || {}, { _id: (cur && cur._id) || id });
+      if (fresh && Array.isArray(fresh.variants) === false && cur && Array.isArray(cur.variants)) merged.variants = cur.variants;
+      if (cur || fresh) {
+        qeReg.set(id, merged);
+        try { retailIndex.upsert(merged); } catch { /* ignore */ }
+        state.cart.forEach((l) => {
+          if (!l.product || String(l.product._id) !== id) return;
+          l.product = merged;
+          if (l.variant && Array.isArray(merged.variants)) { const nv = merged.variants.find((v) => String(v._id) === String(l.variant._id)); if (nv) l.variant = nv; }
+          if (l.autoDiscount) { try { syncAutoDiscount(l); } catch { /* ignore */ } }
+        });
+      }
       try { renderCart(); } catch { /* ignore */ }
       const inp = document.getElementById('pos-search');
       if (inp && inp.value.trim()) { try { inp.dispatchEvent(new Event('input', { bubbles: true })); } catch { /* ignore */ } }
+      // quiet reconcile with the server a moment later (the list already shows the change)
+      clearTimeout(window.__qeRecon); window.__qeRecon = setTimeout(() => { try { retailIndex.invalidate(); retailIndex.load(); } catch { /* ignore */ } }, 2500);
     },
   };
 })();

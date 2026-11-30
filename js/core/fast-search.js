@@ -167,6 +167,13 @@
       hydrate: () => Promise.resolve(hydrate()),
       isReady: () => usable(),
       invalidate() { st.dirty = true; st.loading = null; st.codes = null; },
+      /** Put one changed / new product straight into the list (no download): search and barcode scan see it at once. */
+      upsert(p) {
+        if (!p || !p._id) return;
+        const i = st.rows.findIndex((r) => String(r._id) === String(p._id));
+        if (i >= 0) st.rows[i] = p; else st.rows.unshift(p);
+        st.codes = null; st.codesFor = null;
+      },
       /** Quiet reload, at most once per minAge ms. The list keeps answering searches while it downloads. */
       refreshSoon(minAge) {
         const age = Date.now() - Math.max(st.at, lastSoon);

@@ -145,13 +145,14 @@
 
   /* The highest running number this device handed out / saw, so the sequence continues even if the product list is slow. */
   const SEQ_KEY = 'pos.bc.lastSeq2';   // new key: an older saved value may have been polluted by a random code
-  const seqOf = (c) => { if (!(/^2\d{12}$/.test(c) && c.startsWith('200') && window.Barcode && window.Barcode.isEan13(c))) return 0; const n = parseInt(c.slice(1, 12), 10); return n <= 9999999 ? n : 0; };
+  const eanDigit = (b) => { if (window.Barcode && window.Barcode.ean13CheckDigit) return window.Barcode.ean13CheckDigit(b); const d = String(b).split('').map(Number); let t = 0; for (let i = 0; i < 12; i++) t += d[i] * (i % 2 === 0 ? 1 : 3); return (10 - (t % 10)) % 10; };
+  const seqOf = (c) => { if (!(/^2\d{12}$/.test(c) && c.startsWith('200') && eanDigit(c.slice(0, 12)) === Number(c[12]))) return 0; const n = parseInt(c.slice(1, 12), 10); return n <= 9999999 ? n : 0; };
   const readSeq = () => { try { const n = Number(localStorage.getItem(SEQ_KEY)) || 0; return n <= 9999999 ? n : 0; } catch { return 0; } };
   const saveSeq = (n) => { try { if (n > readSeq() && n <= 9999999) localStorage.setItem(SEQ_KEY, String(n)); } catch { /* ignore */ } };
 
   /** Highest running number that already exists, found with a few server checks (used only when the product list is unavailable). */
   async function probeEnd(used) {
-    const code = (n) => { const body = '2' + String(n).padStart(11, '0'); return body + window.Barcode.ean13CheckDigit(body); };
+    const code = (n) => { const body = '2' + String(n).padStart(11, '0'); return body + eanDigit(body); };
     const taken = async (n) => { const c = code(n); if (used.has(c)) return true; const r = await check(c); if (r.unknown) throw new Error('unknown'); return !!r.exists; };
     let lo = 0, n = 1;
     while (n <= 4194304 && await taken(n)) { lo = n; n *= 2; }

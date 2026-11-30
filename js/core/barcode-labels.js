@@ -50,13 +50,16 @@
   /** True for a valid 13-digit EAN-13 made by the system (200... or a legacy 254... one). */
   function isGenerated(code) {
     const c = String(code == null ? '' : code).replace(/\s/g, '');
-    if (!/^\d{13}$/.test(c) || !window.Barcode.isEan13(c)) return false;
+    if (!/^\d{13}$/.test(c) || !isEan(c)) return false;
     return c.startsWith(SYSTEM_PREFIX) || LEGACY_PREFIXES.some((p) => c.startsWith(p));
   }
 
   /** Every code "2" + 11 digits that starts with 200 has a running number below 1,000,000,000. */
   const SEQ_LIMIT = 999999999;
-  const buildCode = (n) => { const body = '2' + String(n).padStart(11, '0'); return body + window.Barcode.ean13CheckDigit(body); };
+  // Own copy of the EAN-13 check so a code can always be made, even if barcode.js did not load on this page.
+  const eanDigit = (b) => { if (window.Barcode && window.Barcode.ean13CheckDigit) return window.Barcode.ean13CheckDigit(b); const d = String(b).split('').map(Number); let t = 0; for (let i = 0; i < 12; i++) t += d[i] * (i % 2 === 0 ? 1 : 3); return (10 - (t % 10)) % 10; };
+  const isEan = (c) => /^\d{13}$/.test(String(c)) && eanDigit(String(c).slice(0, 12)) === Number(String(c)[12]);
+  const buildCode = (n) => { const body = '2' + String(n).padStart(11, '0'); return body + eanDigit(body); };
   const randomSeq = () => {
     try {
       if (window.crypto && window.crypto.getRandomValues) { const a = new Uint32Array(1); window.crypto.getRandomValues(a); return RANDOM_FLOOR + (a[0] % (SEQ_LIMIT - RANDOM_FLOOR)); }
@@ -76,7 +79,7 @@
       let max = Math.max(0, Math.min(MAX_SEQ, Number(opts && opts.minSeq) || 0)); // minSeq = highest number this till already handed out
       set.forEach((c) => {
         // only ordinary running numbers move the counter; a huge typed / imported 200... code is kept out of the sequence
-        if (typeof c === 'string' && c.startsWith(SYSTEM_PREFIX) && /^2\d{12}$/.test(c) && window.Barcode.isEan13(c)) {
+        if (typeof c === 'string' && c.startsWith(SYSTEM_PREFIX) && /^2\d{12}$/.test(c) && isEan(c)) {
           const seq = parseInt(c.slice(1, 12), 10);
           if (seq <= MAX_SEQ) max = Math.max(max, seq);
         }
