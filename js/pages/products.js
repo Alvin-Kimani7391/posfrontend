@@ -1925,8 +1925,12 @@
         const idx = variantRowCount++;
         container.insertAdjacentHTML('beforeend', variantRowHtml(idx));
         const row = container.querySelector(`[data-idx="${idx}"]`);
+        const priceEl0 = modal.querySelector('#p-price');
+        const syncPriceRequired = () => { if (priceEl0 && !priceEl0.disabled) priceEl0.required = container.querySelectorAll('.variant-row').length === 0; }; // with variants the product price is optional (the lowest variant price is used)
+        syncPriceRequired();
         row.querySelector('[data-action="remove-variant-row"]').addEventListener('click', (e) => {
           e.target.closest('.variant-row').remove();
+          syncPriceRequired();
         });
         bindBarcodeScanButton(row.querySelector(`#v-barcode-scan-${idx}`), row.querySelector(`[name="v-barcode-${idx}"]`));
         bindGenerateButton(row.querySelector(`#v-barcode-gen-${idx}`), row.querySelector(`[name="v-barcode-${idx}"]`));
@@ -2088,7 +2092,12 @@
               _stock: Number(row.querySelector(`[name="v-stock-${idx}"]`).value) || 0,
             };
           });
-          delete payload.sellingPrice; // variants carry their own prices when present
+          // Your server needs a selling price on the product itself even when it has variants ("Selling price: Required").
+          // Use the one typed in the product form, otherwise the lowest variant price. Each variant still sells at its own price.
+          if (!wfRes && !(Number(raw.sellingPrice) > 0)) {
+            const vp = payload.variants.map((v) => Number(v.sellingPrice)).filter((n) => Number.isFinite(n) && n >= 0);
+            payload.sellingPrice = String(vp.length ? Math.min(...vp) : 0);
+          }
         }
       }
 
@@ -2123,7 +2132,7 @@
         } else {
           const created = await createProductWithRetry(payload, generated);
           window.UI.toast.success('Product added');
-          usedBarcodes = null; getUsedBarcodes(true).catch(() => {});
+          usedBarcodes = null; // reloaded only when needed (downloading the whole catalog after every save made adding slow)
           if (stockReq) {
             if (created && created.queued) {
               window.UI.toast.warning('Saved offline. Add its stock from Inventory > Receive stock once it has uploaded.');

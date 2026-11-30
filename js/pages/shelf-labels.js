@@ -304,8 +304,9 @@
       updateCount(); renderPreview();
     });
     document.getElementById('sl-more').addEventListener('click', (e) => { if (e.target.closest('#sl-show-more')) { shown += SHOW_STEP; renderBody(); } });
-    document.getElementById('sl-print-list').addEventListener('click', () => print('list'));
-    document.getElementById('sl-print-labels').addEventListener('click', () => print('labels'));
+    const safePrint = (m) => print(m).catch((err) => { console.error(err); window.UI.toast.error(`Could not print: ${err && err.message ? err.message : 'unknown error'}`); });
+    document.getElementById('sl-print-list').addEventListener('click', () => safePrint('list'));
+    document.getElementById('sl-print-labels').addEventListener('click', () => safePrint('labels'));
   }
 
 
