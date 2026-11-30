@@ -998,7 +998,7 @@
   async function handleScannedCode(code) {
     if (!code) return;
     // Don't hijack a scan while a modal (payment, discount, customer...) is open.
-    if (document.querySelector('.modal-backdrop')) return;
+    if (document.querySelector('.modal-backdrop, .sf-ov')) return;
     // A drawer that is still open means the previous sale is not finished.
     if (drawerLocked()) { window.UI.toast.error('Close the cash drawer before scanning the next sale'); return; }
     // The same code arriving twice within a blink (scanner + focused search box) is one scan.
@@ -1011,6 +1011,19 @@
       else {
         const data = localBarcode(code) || await lookupBarcode(code);
         if (!data.unitId && !data.variant) { const pu = packetUnitForCode(data.product, code); if (pu) data.unitId = String(pu._id); }
+        if (!data.unitId) { // the same barcode on the product AND its variants: the cashier chooses which one to sell
+          if (data.product && data.product.hasVariants && !(data.product.variants || []).length) { // the server's barcode answer has no variants: load them
+            try { const full = (await window.Api.get(`/products/${data.product._id}`)).data.product; if (full) data.product = full; } catch { /* offline: use what we have */ }
+          }
+          let cands = codeCandidates(data.product, code);
+          const kids = (data.product.variants || []).filter((v) => v.status !== 'archived');
+          if (!data.variant && kids.length && mustPickVariant(data.product, null) && cands.length <= 1) cands = [{ product: data.product, variant: null }, ...kids.map((v) => ({ product: data.product, variant: v }))];
+          if (cands.length > 1) {
+            const chosen = await chooseVariant(code, cands);
+            if (!chosen) { clearSearch(); $('pos-search')?.focus(); return; }
+            data.variant = chosen.variant;
+          }
+        }
         if (await ensureRetailStock(data.product, data.variant)) {
           if (data.unitId && unitByIdOf(data.product, data.unitId)) await addUnitScan(data.product, data.unitId); // a packet / carton barcode
           else addToCart(data.product, data.variant);
@@ -1237,6 +1250,50 @@
    * NEW SALE VIEW
    * ================================================================== */
   function round2(n) { return Math.round(n * 100) / 100; }
+
+  /* 3-dots icon on every product line (search list + cart): Edit product / View & adjust stock (sales-quickedit.js handles the click) */
+  // Your backend (sale.service.js: VARIANT_REQUIRED) refuses to sell the main product of a product that has variants.
+  // So the main product is shown and can be edited / stock-adjusted, but only its variants can go in the cart.
+  // If the backend is changed to allow it, set this to true and the main product becomes sellable here too.
+  const PARENT_SELLABLE = false;
+  const mustPickVariant = (product, variant) => !PARENT_SELLABLE && !variant && !!product && product.hasVariants && (product.variants || []).some((v) => v.status !== 'archived');
+  const qeReg = new Map(); // product id -> product, so the editor can open it even with no internet
+  function qeDots(product, variant) {
+    if (!product || String(product._id).startsWith('tmp_') || product.ws) return '';
+    qeReg.set(String(product._id), product);
+    return `<button type="button" class="qe-dots" data-qe="1" data-pid="${esc(product._id)}" data-vid="${esc(variant ? variant._id : '')}" aria-haspopup="menu" aria-label="Product actions" title="Edit product / adjust stock"><svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true" style="transform:rotate(90deg)"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>`;
+  }
+  /** Every way this code can sell: the product itself and each variant that uses the code (a variant may share its product's barcode). */
+  function codeCandidates(product, code) {
+    const t = String(code || '').trim().toLowerCase(); const out = [];
+    if (!product || !t) return out;
+    if (String(product.barcode || '').toLowerCase() === t || String(product.sku || '').toLowerCase() === t) out.push({ product, variant: null });
+    (product.variants || []).forEach((v) => { if (v.status === 'archived') return; if (String(v.barcode || '').toLowerCase() === t || String(v.sku || '').toLowerCase() === t) out.push({ product, variant: v }); });
+    return out;
+  }
+  /** Cashier picks which one to sell: the main product or one of its variants (each with its own price). Resolves { product, variant } or null. */
+  function chooseVariant(code, cands) {
+    return new Promise((resolve) => {
+      let done = false;
+      const modal = window.UI.openModal({
+        title: 'Which one are you selling?',
+        maxWidth: '520px',
+        bodyHtml: `<p class="text-sm text-muted" style="margin:0 0 10px">Barcode <b>${esc(code)}</b> belongs to the main product and its variants. Tap the one to sell.</p>
+          <div style="display:grid;gap:8px">${cands.map((c, i) => `
+            <button type="button" data-pick="${i}" class="qe-choice" ${mustPickVariant(c.product, c.variant) ? 'disabled style="opacity:.55;cursor:not-allowed"' : ''}>
+              <span><b>${esc(c.variant ? nameOf(c.product, c.variant) : c.product.name)}</b><small>${c.variant ? 'Variant' : (mustPickVariant(c.product, c.variant) ? 'Main product · choose one of its variants to sell' : 'Main product')} · SKU ${esc(c.variant ? c.variant.sku : c.product.sku)}</small></span>
+              <span class="qe-choice-price">${fm(c.variant ? c.variant.sellingPrice : c.product.sellingPrice)}</span>
+            </button>`).join('')}</div>`,
+        footerHtml: '<button class="btn btn-secondary" data-pick-cancel>Cancel</button>',
+      });
+      const fin = (v) => { if (done) return; done = true; try { window.UI.closeModal(); } catch { /* ignore */ } resolve(v); };
+      modal.querySelectorAll('[data-pick]:not([disabled])').forEach((b) => b.addEventListener('click', () => fin(cands[Number(b.dataset.pick)])));
+      modal.querySelector('[data-pick-cancel]').addEventListener('click', () => fin(null));
+      const first = modal.querySelector('[data-pick]:not([disabled])'); if (first) setTimeout(() => first.focus(), 30);
+      const obs = new MutationObserver(() => { if (!document.body.contains(modal)) { obs.disconnect(); fin(null); } });
+      obs.observe(document.body, { childList: true, subtree: true });
+    });
+  }
 
   function barcodeOf(product, variant) {
     return (variant && variant.barcode) || product.barcode || '';
@@ -1563,7 +1620,7 @@
           return `
           <div class="pz-dd-row ${i === active ? 'active' : ''}" data-idx="${i}" role="option">
             <span class="pz-mono">${esc(barcodeOf(r.product, r.variant)) || '-'}</span>
-            <span class="pz-name">${esc(nameOf(r.product, r.variant))}<small>SKU ${esc(r.variant ? r.variant.sku : r.product.sku)}</small>${retailStockNote(r.product)}${searchChipsHtml(r)}</span>
+            <span class="pz-name">${qeDots(r.product, r.variant)}${esc(nameOf(r.product, r.variant))}${!r.variant && r.hasKids ? ` <em class="qe-main">main product${mustPickVariant(r.product, null) ? ' · pick a variant below' : ''}</em>` : ''}<small>SKU ${esc(r.variant ? r.variant.sku : r.product.sku)}</small>${retailStockNote(r.product)}${searchChipsHtml(r)}</span>
             <span class="pz-price">${fm(r.variant ? r.variant.sellingPrice : r.product.sellingPrice)}${off ? `<small>${fm(off)} off</small>` : ''}${wholesaleSearchHint(r)}</span>
           </div>`;
         }).join('')}
@@ -1590,6 +1647,7 @@
         if (!wsSellable(r.item)) { window.UI.toast.error(r.item.trackSerialNumber ? 'Serial-tracked products are sold in retail mode' : 'Out of stock in this warehouse'); return; }
         addWholesale(r.item);
       } else {
+        if (mustPickVariant(r.product, r.variant)) { window.UI.toast.info('This product has variants. Tap one of its variants to sell it (use the 3 dots to edit the main product).'); return; }
         if (!(await ensureRetailStock(r.product, r.variant))) { clearSearch(); return; }
         addToCart(r.product, r.variant, 1, unitId || undefined);
       }
@@ -1601,7 +1659,7 @@
       rows = [];
       if (wsOn) found.forEach((item) => rows.push({ ws: true, item }));
       else found.forEach((product) => {
-        if (product.variants?.length) product.variants.forEach((v) => rows.push({ product, variant: v }));
+        if (product.variants?.length) { rows.push({ product, variant: null, hasKids: true }); product.variants.forEach((v) => rows.push({ product, variant: v })); } // the main product AND each variant, separately
         else rows.push({ product, variant: null });
       });
       active = 0;
@@ -1651,7 +1709,7 @@
 
     // click outside closes the results
     if (outsideHandler) document.removeEventListener('click', outsideHandler);
-    outsideHandler = (e) => { if (!e.target.closest('#pz-searchwrap')) close(); };
+    outsideHandler = (e) => { if (!e.target.closest('#pz-searchwrap, .qe-menu')) close(); };
     document.addEventListener('click', outsideHandler);
   }
 
@@ -2568,7 +2626,7 @@
           <div class="pz-left">
             <span class="pz-c-no">${i + 1}</span>
             <span class="pz-c-bc pz-mono">${esc(bc) || '-'}</span>
-            <span class="pz-c-name pz-name"><span class="pz-nm">${esc(nameOf(item.product, item.variant))}</span>${nameExtra}${bc ? `<small class="pz-name-bc">${esc(bc)}</small>` : ''}</span>
+            <span class="pz-c-name pz-name">${item.ws ? '' : qeDots(item.product, item.variant)}<span class="pz-nm">${esc(nameOf(item.product, item.variant))}</span>${nameExtra}${bc ? `<small class="pz-name-bc">${esc(bc)}</small>` : ''}</span>
             <span class="pz-c-price pz-price">${priceCell}</span>
           </div>
           <div class="pz-rgt">
@@ -4840,4 +4898,24 @@
       }
     });
   }
+
+  /* Hooks for sales-quickedit.js (3-dots menu: edit product / adjust stock from the search list and the cart) */
+  window.SalesQE = {
+    registry: qeReg,
+    isOffline: () => isOfflineNow(),
+    /** Make the till pick up a changed product: reload the search list and refresh every cart line of it. */
+    refresh(productId, fresh) {
+      try { retailIndex.invalidate(); retailIndex.load(); } catch { /* ignore */ }
+      state.cart.forEach((l) => {
+        if (!l.product || String(l.product._id) !== String(productId)) return;
+        if (fresh) {
+          Object.assign(l.product, fresh, { _id: l.product._id });
+          if (l.variant && Array.isArray(fresh.variants)) { const nv = fresh.variants.find((v) => String(v._id) === String(l.variant._id)); if (nv) Object.assign(l.variant, nv); }
+        }
+      });
+      try { renderCart(); } catch { /* ignore */ }
+      const inp = document.getElementById('pos-search');
+      if (inp && inp.value.trim()) { try { inp.dispatchEvent(new Event('input', { bubbles: true })); } catch { /* ignore */ } }
+    },
+  };
 })();

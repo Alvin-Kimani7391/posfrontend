@@ -95,7 +95,8 @@
       if (own().includes(code)) { setState(''); return false; }                      // the record's own barcode is never a duplicate
       if (typeof opts.scope === 'object' && opts.scope) {                               // same code typed twice in one form
         const twin = Array.from(opts.scope.querySelectorAll('input[name="barcode"], input[name^="v-barcode-"], #p-pk-barcode'))
-          .some((el) => el !== input && normalize(el.value) === code);
+          .some((el) => el !== input && normalize(el.value) === code
+            && !((input.name === 'barcode' && /^v-barcode-/.test(el.name || '')) || (el.name === 'barcode' && /^v-barcode-/.test(input.name || '')))); // a variant may share its product's barcode
         if (twin) { setState('dup', `⚠ Barcode ${code} is already used in another field of this form.`); return true; }
       }
       if (!final) { setState(''); return false; }                                       // while typing: wait for the pause

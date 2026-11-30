@@ -48,7 +48,11 @@
   let contentEl;
   let categoriesCache = null;
 
-  document.addEventListener('DOMContentLoaded', init);
+  // On the Products page this file runs the whole page. On the Sales screen it only provides window.ProductEditor
+  // (the same Edit product window, opened from the 3-dots icon on a product), so the page start-up is skipped there.
+  const ON_PRODUCTS_PAGE = !document.body || document.body.dataset.page === 'products';
+  let hostDone = null; // Sales screen: called after the edit window saved
+  if (ON_PRODUCTS_PAGE) document.addEventListener('DOMContentLoaded', init);
 
   async function init() {
     contentEl = window.AppShell.mount({ title: 'Products' });
@@ -554,9 +558,10 @@
    * List + table
    * ------------------------------------------------------------------ */
   async function fetchAndRender(opts) {
+    if (!ON_PRODUCTS_PAGE) { const cb = hostDone; hostDone = null; try { if (cb) cb(); } catch { /* ignore */ } return; }
     const tbody = document.getElementById('products-tbody');
     const local = !!(opts && opts.local) && state.status !== 'archived';
-    if (!local) { productIndex.invalidate(); stockCache.clear(); a4InvalidateEntries(); } // something changed (or first load): the device copy, stock and sticker data must reload
+    if (!local) { productIndex.invalidate(); stockCache.clear(); vstockCache.clear(); a4InvalidateEntries(); } // something changed (or first load): the device copy, stock and sticker data must reload
 
     if (local) {
       // Search / filter / page change answered from the in-memory list: no skeleton, no waiting.
@@ -669,6 +674,10 @@
       .pm-kebab:hover,.pm-kebab[aria-expanded="true"]{background:var(--color-primary-50,#eef2ff);border-color:var(--color-border,#e5e7eb);color:var(--color-primary,#4f46e5)}
       .pm-kebab:focus-visible{outline:2px solid var(--color-primary,#4f46e5);outline-offset:1px}
       .pm-actions-col{display:none !important}
+      tr.pv-row td{background:var(--color-bg,#f8fafc);border-top:1px dashed var(--color-border,#e5e7eb)}
+      .pv-name{display:flex;gap:8px;align-items:flex-start;padding-left:42px}
+      .pv-arrow{color:var(--color-text-secondary,#64748b);font-size:16px;line-height:1.2}
+      .pv-attrs{font-weight:600;color:var(--color-primary,#4f46e5)}
       .pm-stock{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;line-height:1.5;white-space:nowrap;background:#ecfdf3;color:#047857;font-variant-numeric:tabular-nums}
       .pm-stock.low{background:#fff7e6;color:#b45309}
       .pm-stock.out{background:#fdecea;color:#b3140a}
@@ -811,6 +820,52 @@
     setTimeout(() => document.addEventListener('click', function off(e) { if (e.target.closest && e.target.closest('#pm-menu')) return; document.removeEventListener('click', off, true); closeRowMenu(); }, true), 0);
   }
 
+
+  /** Every variant of a product shows as its own line right under the product: its barcode (may be the same as the product's), cost, selling price and stock. */
+  function variantRowsHtml(p) {
+    if (!p.hasVariants || !(p.variants || []).length) return '';
+    const e = window.UI.escapeHtml; const money = window.UI.formatMoney;
+    return p.variants.filter((v) => v.status !== 'archived').map((v) => {
+      const attrs = Object.values(v.attributes || {}).join(', ');
+      const vst = vstockCache.get(`${p._id}:${v._id}`);
+      return `
+      <tr class="pv-row" data-pid="${e(p._id)}" data-vid="${e(v._id)}">
+        <td class="bl-sel-col"></td>
+        <td><div class="pv-name"><span class="pv-arrow">&#8627;</span><div><div class="cell-primary">${e(p.name)}${attrs ? ` <span class="pv-attrs">(${e(attrs)})</span>` : ''}</div><div class="text-xs text-muted">Variant</div></div></div></td>
+        <td><div class="text-sm">${e(v.sku || '')}</div>${v.barcode ? `<div class="text-xs text-muted">${e(v.barcode)}${v.barcode === p.barcode ? ' · same as product' : ''}</div>` : '<div class="text-xs text-muted">No barcode</div>'}</td>
+        <td class="text-sm"></td>
+        ${canSeeCost() ? `<td class="text-sm">${v.costPrice != null && v.costPrice !== '' ? money(v.costPrice) : '<span class="text-muted">-</span>'}</td>` : ''}
+        <td><div class="cell-primary">${money(v.sellingPrice || 0)}</div></td>
+        <td><span class="badge ${v.status === 'active' || !v.status ? 'badge-success' : 'badge-neutral'}">${e(v.status || 'active')}</span></td>
+        <td class="pm-stock-col" data-vstock="${e(p._id)}:${e(v._id)}">${vst == null ? '<span class="text-muted">...</span>' : vstockHtml(vst)}</td>
+        <td class="pm-actions-col"></td>
+      </tr>`;
+    }).join('');
+  }
+  const vstockCache = new Map(); // "productId:variantId" -> quantity
+  const vstockHtml = (q) => { const n = Math.round((Number(q) || 0) * 1000) / 1000; return `<span class="pm-stock ${n <= 0 ? 'out' : ''}"><span class="pm-dot"></span>${n <= 0 ? 'Out of stock' : n.toLocaleString('en-KE')}</span>`; };
+  async function loadVariantStock(items) {
+    const withV = items.filter((p) => p.hasVariants && (p.variants || []).length && !p._pending && !String(p._id).startsWith('tmp_'));
+    for (const p of withV) {
+      try {
+        const branchId = window.AppShell.getActiveBranchId();
+        const { data } = await window.Api.get('/inventory', { branchId, page: 1, limit: 100, search: p.sku || p.name }, { background: true });
+        const got = new Map();
+        (data.items || []).forEach((r) => {
+          const pid = String((r.productId && r.productId._id) || r.productId); const vid = String((r.variantId && r.variantId._id) || r.variantId || '');
+          if (pid === String(p._id) && vid) got.set(vid, Number(r.quantity) || 0);
+        });
+        p.variants.forEach((v) => {
+          const q = got.has(String(v._id)) ? got.get(String(v._id)) : 0;
+          vstockCache.set(`${p._id}:${v._id}`, q);
+          const cell = document.querySelector(`[data-vstock="${p._id}:${v._id}"]`); if (cell) cell.innerHTML = vstockHtml(q);
+        });
+      } catch {
+        p.variants.forEach((v) => { const cell = document.querySelector(`[data-vstock="${p._id}:${v._id}"]`); if (cell && cell.textContent.includes('...')) cell.innerHTML = '<span class="text-muted">-</span>'; });
+      }
+    }
+  }
+
   /** A product with extra sizes (bag / 1/4 / 500g ...): not the pieces-only packet / deal units. */
   const hasSizes = (p) => !!(window.UnitKit && (p.units || []).some((u) => u.status !== 'inactive' && u.code !== 'PKT' && u.code !== 'DEAL'));
 
@@ -867,7 +922,7 @@
           <button class="btn btn-ghost btn-sm btn-icon" data-action="edit" data-requires-permission="products.update" title="Edit">${window.Icons.get('edit')}</button>
           <button class="btn btn-ghost btn-sm btn-icon" data-action="archive" data-requires-permission="products.delete" title="Archive">${window.Icons.get('trash')}</button>
         </td>
-      </tr>
+      </tr>${variantRowsHtml(p)}
     `;
     }).join('');
 
@@ -904,6 +959,7 @@
     updateSelectionBar(items);
     paintStock(items);
     loadStock(items);
+    loadVariantStock(items);
     tbody.querySelectorAll('[data-pm-open]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); openRowMenu(b, items); }));
 
     tbody.querySelectorAll('[data-action="edit"]').forEach((btn) => {
@@ -1498,6 +1554,7 @@
           <label>Wholesale price (KES) <span class="text-muted">(optional - uses the product's wholesale price when empty)</span></label>
           <input class="input" name="v-wprice-${idx}" type="number" step="0.01" min="0" style="max-width: 200px" />
         </div>` : ''}
+        <button type="button" class="btn btn-ghost btn-sm" data-action="same-barcode">Use the product barcode</button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="remove-variant-row">${window.Icons.get('trash')} Remove</button>
       </div>
     `;
@@ -1849,6 +1906,8 @@
         bindBarcodeScanButton(row.querySelector(`#v-barcode-scan-${idx}`), row.querySelector(`[name="v-barcode-${idx}"]`));
         bindGenerateButton(row.querySelector(`#v-barcode-gen-${idx}`), row.querySelector(`[name="v-barcode-${idx}"]`));
         bindBarcodeLiveCheck(row.querySelector(`[name="v-barcode-${idx}"]`), modal, []);
+        { const sb = row.querySelector('[data-action="same-barcode"]'); const vi = row.querySelector(`[name="v-barcode-${idx}"]`);
+          if (sb) sb.addEventListener('click', () => { const pb = modal.querySelector('input[name="barcode"]'); if (!pb || !pb.value.trim()) { window.UI.toast.info('Type or scan the product barcode first'); return; } vi.value = pb.value.trim(); vi.dispatchEvent(new Event('input', { bubbles: true })); }); }
       });
     }
 
@@ -2169,7 +2228,9 @@
 
     bindBarcodeScanButton(listEl.querySelector('#add-variant-barcode-scan-btn'), listEl.querySelector('#add-variant-form [name="barcode"]'));
     bindGenerateButton(listEl.querySelector('#add-variant-barcode-gen-btn'), listEl.querySelector('#add-variant-form [name="barcode"]'));
-    bindBarcodeLiveCheck(listEl.querySelector('#add-variant-form [name="barcode"]'), listEl.querySelector('#add-variant-form'), []);
+    bindBarcodeLiveCheck(listEl.querySelector('#add-variant-form [name="barcode"]'), listEl.querySelector('#add-variant-form'), [product.barcode].filter(Boolean)); // a variant may use the product's own barcode
+    { const bi = listEl.querySelector('#add-variant-form [name="barcode"]'); const sb = document.createElement('button'); sb.type = 'button'; sb.className = 'btn btn-ghost btn-sm'; sb.style.marginTop = '4px'; sb.textContent = 'Use the product barcode';
+      sb.disabled = !product.barcode; sb.addEventListener('click', () => { bi.value = product.barcode || ''; bi.dispatchEvent(new Event('input', { bubbles: true })); }); bi.closest('.field').appendChild(sb); }
 
     listEl.querySelectorAll('[data-action="save-variant"]').forEach((btn) => {
       btn.addEventListener('click', async () => {
@@ -2234,4 +2295,35 @@
     const entries = Object.entries(variant.attributes);
     return entries.length ? entries.map(([k, v]) => `${k}: ${v}`).join(', ') : '—';
   }
+
+  /* ------------------------------------------------------------------ *
+   * Used by the Sales screen (sales-quickedit.js): the SAME Edit product window and the Variants window.
+   * ------------------------------------------------------------------ */
+  window.ProductEditor = {
+    /** Open the full Edit product window for a product id (works offline from the copy on this device). */
+    async edit(id, opts) {
+      hostDone = (opts && opts.onDone) || null;
+      // Quick: online -> full product from the server; offline (or server unreachable) -> the copy already on this till.
+      let data = null;
+      const off = !!window.Connectivity && !window.Connectivity.isOnline();
+      if (!off) { try { data = (await window.Api.get(`/products/${id}`)).data; } catch { data = null; } }
+      if (!data) {
+        let local = null;
+        try { local = (productIndex.query({ search: '', page: 1, limit: 100000 }) || { items: [] }).items.find((p) => String(p._id) === String(id)) || null; } catch { local = null; }
+        if (!local && opts && opts.product) local = opts.product;
+        if (!local && window.Offline && window.Offline.catalog) {
+          try { const h = opts && opts.product; local = window.Offline.catalog.search((h && (h.sku || h.name)) || '', 1000000).find((p) => String(p._id) === String(id)) || null; } catch { local = null; }
+        }
+        if (!local) { hostDone = null; window.UI.toast.error('This product is not saved on this till yet'); return; }
+        data = { product: local };
+      }
+      if (window.LiquorProductForm && window.LiquorProductForm.applies()) { window.LiquorProductForm.open({ product: data.product, onDone: () => fetchAndRender() }); return; }
+      openProductModal(data.product);
+    },
+    async variants(id, opts) {
+      hostDone = (opts && opts.onDone) || null;
+      const { data } = await window.Api.get(`/products/${id}`);
+      openVariantsModal(data.product);
+    },
+  };
 })();

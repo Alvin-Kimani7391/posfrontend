@@ -15,7 +15,9 @@
   <link rel="stylesheet" href="css/billing.css" />
   <link rel="stylesheet" href="css/pharmacy.css" />
   <link rel="stylesheet" href="css/pos-mobile.css" />  <!-- phone layout (<=720px only) -->
-  <link rel="stylesheet" href="css/split-pay.css" />   <!-- split payment (several methods for one sale) -->
+  <link rel="stylesheet" href="css/split-pay.css" />
+  <link rel="stylesheet" href="css/barcode-labels.css" />
+  <link rel="stylesheet" href="css/product-io.css" />   <!-- split payment (several methods for one sale) -->
 </head>
 <body data-page="sales">
   <div class="app-shell" id="app-shell"></div>
@@ -63,9 +65,15 @@
   <script src="js/core/cash-drawer.js"></script>
   <script src="js/core/offline-ui.js"></script>
   <script src="js/core/pwa.js"></script>
+  <script src="js/core/liquor-product-form.js"></script>  <!-- same Edit product window as Products (opened from the 3 dots) -->
+  <script src="js/core/wholesale-product-form.js"></script>
+  <script src="js/core/unit-conversion-kit.js"></script>
+  <script src="js/core/pharmacy-product-form.js"></script>
+  <script src="js/pages/products.js"></script>  <!-- on this page it only provides window.ProductEditor -->
   <script src="js/pages/sales-stockfix.js"></script>  <!-- Fix stock window: receive / adjust stock from the till, online and offline -->
   <script src="js/pages/sales.js"></script>
   <script src="js/pages/sales-mobile.js"></script>
+  <script src="js/pages/sales-quickedit.js"></script>  <!-- 3-dots menu on products in the search list and cart: edit product, view & adjust stock -->
   <script src="js/pages/sales-addproduct.js"></script>  <!-- add-product window: scan barcode/QR + copy name to SKU -->  <!-- phone helpers: hold button, search list, keyboard -->
   <script src="js/pages/add-product-guard.js"></script>  <!-- keeps Add-product drafts until submitted + live duplicate-barcode alert -->
 </body>
