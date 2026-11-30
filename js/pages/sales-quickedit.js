@@ -35,6 +35,16 @@
   @media(max-width:560px){.qe-menu{left:0!important;right:0;top:auto!important;bottom:0;max-width:none;border-radius:18px 18px 0 0;padding:8px 8px calc(10px + env(safe-area-inset-bottom))}.qe-menu .qe-i{min-height:50px;font-size:15px}.qe-dots{width:30px;height:30px}}`;
   document.head.appendChild(st);
 
+  // SPEED: the product / stock windows scroll smoothly on slow tills: no blur behind them, no entry animation on the card, scrolling kept inside the window.
+  const sp = document.createElement('style');
+  sp.textContent = `
+  .modal-backdrop,.sf-ov{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;animation-duration:.08s!important}
+  .modal-backdrop .modal{animation:none!important;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;contain:layout style;transform:translateZ(0)}
+  .sf-card{animation:none!important}
+  .sf-body{overscroll-behavior:contain;-webkit-overflow-scrolling:touch}`;
+  document.head.appendChild(sp);
+  setTimeout(() => { try { if (window.ProductEditor && window.ProductEditor.warm) window.ProductEditor.warm(); } catch { /* ignore */ } }, 2500);
+
   /* ------------------------------------------------------------------ offline queue of product edits */
   const QKEY = 'pos.qe.queue.v1';
   const readQ = () => { try { return JSON.parse(localStorage.getItem(QKEY) || '[]'); } catch { return []; } };
@@ -127,8 +137,8 @@
     if (!window.StockFix) { window.UI.toast.error('Stock window not loaded, refresh the page'); return; }
     const variant = vid ? (product.variants || []).find((v) => String(v._id) === String(vid)) || null : null;
     const off = offline();
-    const available = await stockNow(product, variant);
-    await window.StockFix.open({ product, variant, needed: 0, available, offline: off, manual: true });
+    // The window opens at once; the current figure fills in a moment later.
+    await window.StockFix.open({ product, variant, needed: 0, available: stockNow(product, variant), offline: off, manual: true });
   }
 
   /* ------------------------------------------------------------------ the menu */

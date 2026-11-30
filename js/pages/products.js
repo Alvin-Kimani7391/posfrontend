@@ -1578,7 +1578,7 @@
   const COPY_ICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
 
   function openProductModal(product) {
-    getUsedBarcodes().catch(() => {}); // warm the barcode list before the first scan
+    if (ON_PRODUCTS_PAGE) getUsedBarcodes().catch(() => {}); // warm the barcode list before the first scan (not on the Sales screen: it downloads the whole catalog)
     const isEdit = !!product;
     variantRowCount = 0;
 
@@ -2299,10 +2299,18 @@
   /* ------------------------------------------------------------------ *
    * Used by the Sales screen (sales-quickedit.js): the SAME Edit product window and the Variants window.
    * ------------------------------------------------------------------ */
+  function openEditorFor(data) {
+    if (window.LiquorProductForm && window.LiquorProductForm.applies()) { window.LiquorProductForm.open({ product: data.product, onDone: () => fetchAndRender() }); return; }
+    openProductModal(data.product);
+  }
   window.ProductEditor = {
     /** Open the full Edit product window for a product id (works offline from the copy on this device). */
     async edit(id, opts) {
       hostDone = (opts && opts.onDone) || null;
+      // The form's category list is loaded by the Products page; here it is kept warm in the background, and never waited for.
+      if (!categoriesCache) { categoriesCache = []; getCategories(true).catch(() => {}); }
+      // INSTANT: the till already holds the product (search list / cart), so the window opens at once, with no round trip.
+      if (opts && opts.product && opts.product._id) { openEditorFor({ product: opts.product }); return; }
       // Quick: online -> full product from the server; offline (or server unreachable) -> the copy already on this till.
       let data = null;
       const off = !!window.Connectivity && !window.Connectivity.isOnline();
@@ -2317,11 +2325,13 @@
         if (!local) { hostDone = null; window.UI.toast.error('This product is not saved on this till yet'); return; }
         data = { product: local };
       }
-      if (window.LiquorProductForm && window.LiquorProductForm.applies()) { window.LiquorProductForm.open({ product: data.product, onDone: () => fetchAndRender() }); return; }
-      openProductModal(data.product);
+      openEditorFor(data);
     },
+    /** Call once the till is idle: loads the category list so the first Edit product opens instantly. */
+    warm() { if (!categoriesCache || !categoriesCache.length) getCategories(true).catch(() => {}); },
     async variants(id, opts) {
       hostDone = (opts && opts.onDone) || null;
+      if (!categoriesCache) categoriesCache = [];
       const { data } = await window.Api.get(`/products/${id}`);
       openVariantsModal(data.product);
     },

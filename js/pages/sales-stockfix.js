@@ -101,13 +101,15 @@
     return { receive: can('inventory.receive'), adjust: can('inventory.adjust') };
   }
 
-  const open = ({ product, needed, available, offline }) => new Promise((resolve) => {
+  const open = ({ product, needed, available, offline, manual, variant }) => new Promise((resolve) => {
     injectStyle();
     const ab = abilities(offline);
     const unit = product.unit && product.unit !== 'piece' ? product.unit : '';
-    const avail = Math.max(0, Number(available) || 0);
+    const availPromise = available && typeof available.then === 'function' ? available : null; // the window opens at once; the figure arrives a moment later
+    let loadingAvail = !!availPromise;
+    let avail = availPromise ? 0 : Math.max(0, Number(available) || 0);
     const need = Number(needed) || 0;
-    const short = Math.max(0, r3(need - avail));
+    let short = Math.max(0, r3(need - avail));
     const serial = !!product.trackSerialNumber;
     const trackExp = !!product.trackExpiry;
     const trackBatch = !!product.trackBatch || trackExp;
@@ -122,24 +124,24 @@
     ov.innerHTML = `
       <div class="sf-card" role="dialog" aria-modal="true" aria-labelledby="sf-title">
         <div class="sf-head">
-          <div class="sf-ico ${avail > 0 ? 'warn' : ''}"><i class="fa-solid ${avail > 0 ? 'fa-triangle-exclamation' : 'fa-box-open'}" aria-hidden="true"></i></div>
+          <div class="sf-ico ${manual ? '' : (avail > 0 ? 'warn' : '')}" ${manual ? 'style="background:#dbeafe;color:#1d4ed8"' : ''}><i class="fa-solid ${manual ? 'fa-boxes-stacked' : (avail > 0 ? 'fa-triangle-exclamation' : 'fa-box-open')}" aria-hidden="true"></i></div>
           <div class="sf-ttl">
-            <h3 id="sf-title">${esc(product.name)} ${avail > 0 ? 'is running low' : 'is out of stock'}</h3>
-            <p>${esc(product.sku ? `SKU ${product.sku} · ` : '')}Fix the stock here and carry on with the sale.</p>
+            <h3 id="sf-title">${esc(product.name)}${variant ? ` (${esc(Object.values(variant.attributes || {}).join(', '))})` : ''}${manual ? '' : (avail > 0 ? ' is running low' : ' is out of stock')}</h3>
+            <p>${esc((variant ? variant.sku : product.sku) ? `SKU ${variant ? variant.sku : product.sku} · ` : '')}${manual ? 'View, receive or adjust the stock without leaving the till.' : 'Fix the stock here and carry on with the sale.'}</p>
           </div>
           <button type="button" class="sf-x" data-x aria-label="Cancel and remove from cart">&times;</button>
         </div>
         <div class="sf-body">
           <span class="sf-net ${offline ? 'off' : 'on'}"><i class="fa-solid ${offline ? 'fa-cloud-slash' : 'fa-cloud-check'}" aria-hidden="true"></i>${offline ? 'Offline: saved on this till, uploads when internet returns' : 'Online: stock updates immediately'}</span>
-          <div class="sf-stats">
-            <div class="sf-stat ${avail > 0 ? '' : 'bad'}"><small>In stock</small><b>${num(avail)}</b></div>
-            <div class="sf-stat"><small>In cart</small><b>${num(need)}</b></div>
-            <div class="sf-stat bad"><small>Short by</small><b>${num(short)}</b></div>
+          <div class="sf-stats" ${manual ? 'style="grid-template-columns:1fr"' : ''}>
+            <div class="sf-stat ${avail > 0 ? 'ok' : 'bad'}" id="sf-stat-avail"><small>In stock now</small><b>${loadingAvail ? '…' : num(avail)}</b></div>
+            ${manual ? '' : `<div class="sf-stat"><small>In cart</small><b>${num(need)}</b></div>
+            <div class="sf-stat bad"><small>Short by</small><b>${num(short)}</b></div>`}
           </div>
           <div id="sf-main"></div>
         </div>
         <div class="sf-foot">
-          <button type="button" class="sf-btn no" data-cancel><i class="fa-solid fa-trash-can" aria-hidden="true"></i><span>${avail > 0 ? `Keep ${num(avail)} only` : 'Remove from cart'}</span></button>
+          <button type="button" class="sf-btn no" data-cancel><i class="fa-solid ${manual ? 'fa-xmark' : 'fa-trash-can'}" aria-hidden="true"></i><span>${manual ? 'Close' : (avail > 0 ? `Keep ${num(avail)} only` : 'Remove from cart')}</span></button>
           <button type="button" class="sf-btn go" data-go><i class="fa-solid fa-check" aria-hidden="true"></i><span></span></button>
         </div>
       </div>`;
@@ -208,7 +210,7 @@
       else if (after < need) { cls = 'warn'; msg = `Still ${num(need - after)} short for this cart`; }
       box.className = `sf-after ${cls}`; box.innerHTML = `<span>${esc(msg)}</span><b>${num(after)}</b>`;
     }
-    function label() { goBtn.querySelector('span').textContent = tab === 'receive' ? 'Receive & continue sale' : tab === 'adjust' ? 'Save adjustment & continue' : 'Close'; }
+    function label() { goBtn.querySelector('span').textContent = tab === 'receive' ? (manual ? 'Receive stock' : 'Receive & continue sale') : tab === 'adjust' ? (manual ? 'Save adjustment' : 'Save adjustment & continue') : 'Close'; }
 
     function paint() {
       if (serial || tab === 'none') { main.innerHTML = serial ? serialHtml() : lockedHtml(); goBtn.style.display = 'none'; return; }
@@ -221,11 +223,19 @@
       setTimeout(() => { const q = qtyEl(); if (q) { q.focus(); q.select(); } }, 40);
     }
     main.addEventListener('input', refreshAfter);
+    if (availPromise) {
+      availPromise.then((v) => { avail = Math.max(0, Number(v) || 0); }, () => { avail = 0; }).then(() => {
+        loadingAvail = false; short = Math.max(0, r3(need - avail));
+        const st = $('#sf-stat-avail'); if (st) { st.className = `sf-stat ${avail > 0 ? 'ok' : 'bad'}`; st.querySelector('b').textContent = num(avail); }
+        refreshAfter();
+      });
+    }
 
     const bad = (el, msg) => { if (el) { el.classList.add('bad'); el.focus(); } window.UI.toast.error(msg); return false; };
 
     async function save() {
       if (busy) return;
+      if (loadingAvail) { window.UI.toast.info('Loading the current stock, one moment…'); return; }
       ov.querySelectorAll('.bad').forEach((e) => e.classList.remove('bad'));
       const qEl = qtyEl(); const d = delta();
       if (Number.isNaN(d)) return bad(qEl, 'Enter the quantity');
@@ -239,9 +249,9 @@
           if (trackExp && !exp) { busy = false; goBtn.disabled = false; label(); return bad($('#sf-exp'), 'Enter the expiry date for this stock'); }
           if (trackBatch && businessBatch && !batch && !exp) { busy = false; goBtn.disabled = false; label(); return bad($('#sf-batch'), 'Enter the batch number'); }
           if (offline) {
-            await window.Offline.stock.receive({ productId: product._id, quantity: d, costPriceCents: cost > 0 ? Math.round(cost * 100) : undefined, batchNumber: batch || undefined, expiryDate: exp || undefined, reason: reason || undefined });
+            await window.Offline.stock.receive({ productId: product._id, variantId: variant ? variant._id : undefined, quantity: d, costPriceCents: cost > 0 ? Math.round(cost * 100) : undefined, batchNumber: batch || undefined, expiryDate: exp || undefined, reason: reason || undefined });
           } else {
-            await window.Api.post('/inventory/receive', { branchId, productId: product._id, quantity: d, costPrice: cost > 0 ? cost : undefined, batchNumber: batch || undefined, expiryDate: exp || undefined, reason: reason || 'Received at till' });
+            await window.Api.post('/inventory/receive', { branchId, productId: product._id, variantId: variant ? variant._id : undefined, quantity: d, costPrice: cost > 0 ? cost : undefined, batchNumber: batch || undefined, expiryDate: exp || undefined, reason: reason || 'Received at till' });
           }
           action = 'received';
         } else {
@@ -250,8 +260,8 @@
           if (avail + d < 0) { busy = false; goBtn.disabled = false; label(); return bad(qEl, 'You cannot remove more than the stock on hand'); }
           if (!reason) { busy = false; goBtn.disabled = false; label(); return bad(reasonEl, 'Give a reason for the adjustment'); }
           const adjustType = d > 0 ? 'ADJUSTMENT_IN' : (mode === 'remove' ? removeType : 'ADJUSTMENT_OUT');
-          if (offline) await window.Offline.stock.adjust({ productId: product._id, quantity: Math.abs(d), adjustType, reason });
-          else await window.Api.post('/inventory/adjust', { branchId, productId: product._id, type: adjustType, quantity: Math.abs(d), reason });
+          if (offline) await window.Offline.stock.adjust({ productId: product._id, variantId: variant ? variant._id : undefined, quantity: Math.abs(d), adjustType, reason });
+          else await window.Api.post('/inventory/adjust', { branchId, productId: product._id, variantId: variant ? variant._id : undefined, type: adjustType, quantity: Math.abs(d), reason });
           action = 'adjusted';
         }
         window.UI.toast.success(offline ? 'Saved on this till. It uploads when the internet is back.' : (action === 'received' ? 'Stock received' : 'Stock adjusted'));
