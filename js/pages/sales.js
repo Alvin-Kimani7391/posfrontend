@@ -4423,8 +4423,7 @@
     if (document.querySelector('.modal-backdrop')) window.UI.closeModal();
     resetCart(); // the till is free for the next customer from this moment
     if (change > 0) window.UI.toast.success(`Give change: ${fm(change)}`);
-    // exact-cash sale on a till with a drawer: pop it at once (do not wait for the server); errors are reported by the drawer module
-    if (window.CashDrawer && window.CashDrawer.isEnabled() && snap.payments.some((p) => p.method === 'CASH')) window.CashDrawer.kick({});
+    // the drawer opens ONLY when there is change to give back (handled by CashDrawer.beginChange after the sale is saved)
     savingNow += 1; paintSaving();
     $('pos-search')?.focus();
 
@@ -4544,10 +4543,7 @@
       if (drawerDriven) {
         window.CashDrawer.beginChange({ change, tendered, due, receiptNumber: data.sale.receiptNumber, saleId: data.sale._id || '' });
       }
-      // Cash sale with NO change to give: the drawer still opens by itself (no lock needed). Works whether or not a receipt is printed.
-      if (!drawerDriven && window.CashDrawer && window.CashDrawer.isEnabled() && state.payments.some((p) => p.method === 'CASH')) {
-        window.CashDrawer.kick({ receiptNumber: data.sale.receiptNumber });
-      }
+      // No change to give: the drawer stays shut (it opens only when change is due)
       if (document.querySelector('.modal-backdrop')) window.UI.closeModal();
       window.UI.toast.success(data.offline ? `Sale ${data.sale.receiptNumber} saved on this till` : `Sale ${data.sale.receiptNumber} completed${onCredit ? ' (balance on credit)' : ''}`);
       if (change > 0 && !drawerDriven) window.UI.toast.success(`Give change: ${fm(change)}`);

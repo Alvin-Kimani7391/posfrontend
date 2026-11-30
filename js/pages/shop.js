@@ -7,6 +7,7 @@
     { id: 'import', label: 'Import / export', perm: 'shop.import' },
     { id: 'held', label: 'Held sales', perm: 'shop.held.use', feature: 'heldSales' },
     { id: 'promos', label: 'Promotions', perm: 'shop.promotions.manage', feature: 'promotions' },
+    { id: 'offerlabels', label: 'Offer labels', perm: 'shop.promotions.manage', feature: 'promotions' },
     { id: 'prices', label: 'Bulk prices', perm: 'shop.prices.manage' },
     { id: 'barcodes', label: 'Barcodes', perm: 'shop.barcodes.manage' },
     { id: 'reports', label: 'Reports', perm: 'shop.reports.view' },
@@ -29,7 +30,7 @@
     root.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === id));
     try { history.replaceState(null, '', `#${id}`); } catch { /* ignore */ }
     body.innerHTML = '<div class="card" style="padding:var(--space-5)">Loading…</div>';
-    ({ setup, import: importTab, held, promos, prices, barcodes, reports }[id])();
+    ({ setup, import: importTab, held, promos, offerlabels, prices, barcodes, reports }[id])();
   }
 
   const err = (e) => window.UI.toast.error(e.message || 'Something went wrong');
@@ -118,6 +119,9 @@
     } catch (e) { body.innerHTML = card(esc(e.message)); }
   }
 
+  // ---------------- offer labels (printable shelf offers)
+  function offerlabels() { body.innerHTML = ''; const start = window.OfferLabelsStart; window.OfferLabelsStart = null; if (window.OfferLabels) window.OfferLabels.mount(body, { source: start }); else body.innerHTML = card('Offer labels did not load. Refresh the page.'); }
+
   // ---------------- promotions
   const PTYPE = { PERCENT: '% off', AMOUNT_OFF: 'Amount off', FIXED_PRICE: 'Fixed price', MULTI_BUY: 'Multi-buy' };
   const pState = (p) => { const n = Date.now(); if (p.status === 'PAUSED') return 'paused'; if (new Date(p.endsAt) < n) return 'expired'; if (new Date(p.startsAt) > n) return 'scheduled'; return 'active'; };
@@ -126,9 +130,19 @@
     try {
       const { data } = await A().get('/shop/promotions', { state: 'all' });
       const rows = data.promotions || [];
-      body.innerHTML = card(`<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-3)"><div><h3 style="margin:0">Promotions</h3><p class="text-sm text-secondary" style="margin:4px 0 0">The best single offer applies per line (offers do not stack). The till suggests the discount; the cashier applies it as the line discount.</p></div><button class="btn btn-primary" id="pr-new">New offer</button></div>
-        ${table(['Offer', 'Deal', 'Applies to', 'Runs', 'Status', ''], rows.map((p, i) => [`<strong>${esc(p.name)}</strong>`, esc(pDesc(p)), esc(p.scope === 'ALL' ? 'Everything' : p.scope === 'CATEGORIES' ? `${(p.categoryIds || []).length} categories` : `${(p.productIds || []).length} products`), `${K.date(p.startsAt)} → ${K.date(p.endsAt)}`, K.badge(pState(p)), `<button class="btn btn-secondary btn-sm" data-a="edit" data-i="${i}">Edit</button> <button class="btn btn-secondary btn-sm" data-a="${p.status === 'PAUSED' ? 'resume' : 'pause'}" data-i="${i}">${p.status === 'PAUSED' ? 'Resume' : 'Pause'}</button> <button class="btn btn-secondary btn-sm" data-a="del" data-i="${i}">Delete</button>`]), 'No offers yet')}`);
+      const ST = { active: ['#16a34a', 'Live now'], scheduled: ['#2563eb', 'Scheduled'], paused: ['#d97706', 'Paused'], expired: ['#6b7280', 'Ended'] };
+      const ICON = { PERCENT: '％', AMOUNT_OFF: '➖', FIXED_PRICE: '🏷️', MULTI_BUY: '🎁' };
+      const order = { active: 0, scheduled: 1, paused: 2, expired: 3 };
+      const view = rows.map((p, i) => ({ p, i, st: pState(p) })).sort((x, y) => order[x.st] - order[y.st]);
+      if (!document.getElementById('pm-style')) { const st = document.createElement('style'); st.id = 'pm-style'; st.textContent = '.pm-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:14px}.pm-card{border:1px solid var(--color-border);border-radius:16px;padding:16px;background:var(--color-surface,#fff);display:flex;flex-direction:column;gap:10px;box-shadow:0 1px 2px rgba(16,24,40,.04)}.pm-card.off{opacity:.65}.pm-top{display:flex;gap:12px;align-items:flex-start}.pm-ic{flex:none;width:42px;height:42px;border-radius:12px;background:color-mix(in srgb,var(--color-primary,#ff6600) 12%,transparent);display:flex;align-items:center;justify-content:center;font-size:20px}.pm-name{font-weight:700;font-size:15px;line-height:1.2}.pm-deal{font-size:18px;font-weight:800;color:var(--color-primary,#ff6600)}.pm-meta{font-size:12px;color:var(--color-text-muted,#64748b);line-height:1.5}.pm-tag{margin-left:auto;font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px;color:#fff;white-space:nowrap}.pm-act{display:flex;gap:6px;flex-wrap:wrap;margin-top:auto}'; document.head.appendChild(st); }
+      body.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:var(--space-4)"><div><h3 style="margin:0">Deals &amp; promotions</h3><p class="text-sm text-secondary" style="margin:4px 0 0">Create any kind of deal. The best single offer applies per line; the till suggests the discount and the cashier applies it.</p></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-secondary" id="pr-labels">🖨️ Offer labels</button><button class="btn btn-primary" id="pr-new">＋ Create a deal</button></div></div>
+        ${view.length ? `<div class="pm-grid">${view.map(({ p, i, st }) => `<div class="pm-card ${st === 'expired' || st === 'paused' ? 'off' : ''}"><div class="pm-top"><div class="pm-ic">${ICON[p.type] || '🏷️'}</div><div style="min-width:0"><div class="pm-name">${esc(p.name)}</div><div class="pm-deal">${esc(pDesc(p))}${p.minQty > 1 && p.type !== 'MULTI_BUY' ? ` <span style="font-size:12px;font-weight:600">· ${p.minQty}+</span>` : ''}</div></div><span class="pm-tag" style="background:${ST[st][0]}">${ST[st][1]}</span></div>
+          <div class="pm-meta">${esc(p.scope === 'ALL' ? 'Everything in the shop' : p.scope === 'CATEGORIES' ? `${(p.categoryIds || []).length} categories` : `${(p.productIds || []).length} products`)}<br>${K.date(p.startsAt)} → ${K.date(p.endsAt)}${(p.daysOfWeek || []).length && p.daysOfWeek.length < 7 ? ` · ${p.daysOfWeek.map((d) => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d]).join(', ')}` : ''}</div>
+          <div class="pm-act"><button class="btn btn-secondary btn-sm" data-a="edit" data-i="${i}">Edit</button><button class="btn btn-secondary btn-sm" data-a="${p.status === 'PAUSED' ? 'resume' : 'pause'}" data-i="${i}">${p.status === 'PAUSED' ? 'Resume' : 'Pause'}</button><button class="btn btn-secondary btn-sm" data-a="del" data-i="${i}">Delete</button></div></div>`).join('')}</div>`
+        : `<div class="card" style="padding:40px;text-align:center"><div style="font-size:42px">🎁</div><h3>No deals yet</h3><p class="text-secondary">Create your first deal: percent off, buy 2 get 1 free, any 3 for a price, buy more save more and more.</p><button class="btn btn-primary" id="pr-new2">＋ Create a deal</button></div>`}`;
+      body.querySelector('#pr-new2')?.addEventListener('click', () => promoForm(null));
       body.querySelector('#pr-new').addEventListener('click', () => promoForm(null));
+      body.querySelector('#pr-labels').addEventListener('click', () => show('offerlabels'));
       body.querySelectorAll('[data-a]').forEach((b) => b.addEventListener('click', async () => {
         const p = rows[Number(b.dataset.i)], a = b.dataset.a;
         try {
@@ -140,49 +154,9 @@
     } catch (e) { body.innerHTML = card(esc(e.message)); }
   }
 
-  async function promoForm(p) {
-    const cats = await loadCats().catch(() => []);
-    const dt = (v, d) => (v ? new Date(v) : new Date(Date.now() + d * 864e5)).toISOString().slice(0, 16);
-    const sel = { products: new Map() };
-    (p?.productIds || []).forEach((id) => sel.products.set(String(id), String(id).slice(-6)));
-    const m = window.UI.openModal({ title: p ? 'Edit offer' : 'New offer', maxWidth: '620px', bodyHtml: `<form id="pf">
-      <div class="field"><label>Name *</label><input class="input" name="name" required maxlength="80" value="${esc(p?.name || '')}" /></div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:var(--space-3)">
-        <div class="field"><label>Type</label><select class="select" name="type">${Object.entries(PTYPE).map(([k, v]) => `<option value="${k}" ${p?.type === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
-        <div class="field" id="pf-val"><label>Value (% or amount)</label><input class="input" name="value" type="number" step="0.01" min="0" value="${esc(p?.value ?? '')}" /></div>
-        <div class="field hidden" id="pf-buy"><label>Buy qty</label><input class="input" name="buyQty" type="number" min="2" value="${esc(p?.buyQty ?? 3)}" /></div>
-        <div class="field hidden" id="pf-pay"><label>Pay for qty</label><input class="input" name="payQty" type="number" min="1" value="${esc(p?.payQty ?? 2)}" /></div>
-        <div class="field"><label>Starts</label><input class="input" name="startsAt" type="datetime-local" value="${dt(p?.startsAt, 0)}" required /></div>
-        <div class="field"><label>Ends</label><input class="input" name="endsAt" type="datetime-local" value="${dt(p?.endsAt, 7)}" required /></div>
-        <div class="field"><label>Minimum quantity</label><input class="input" name="minQty" type="number" min="0" value="${esc(p?.minQty ?? 0)}" /></div>
-        <div class="field"><label>Applies to</label><select class="select" name="scope">${[['PRODUCTS', 'Chosen products'], ['CATEGORIES', 'Categories'], ['ALL', 'Everything']].map(([k, v]) => `<option value="${k}" ${(p?.scope || 'PRODUCTS') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div></div>
-      <div class="field hidden" id="pf-cats"><label>Categories</label><select class="select" name="categoryIds" multiple size="5">${cats.map((c) => `<option value="${c._id}" ${(p?.categoryIds || []).map(String).includes(String(c._id)) ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
-      <div class="field" id="pf-prods"><label>Products</label><input class="input" id="pf-q" placeholder="Search a product to add" /><div id="pf-res" class="text-sm"></div><div id="pf-chosen" class="text-sm" style="margin-top:6px"></div></div>
-      <div class="field"><label>Days of week (none = every day)</label><div class="text-sm">${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d, i) => `<label style="margin-right:10px"><input type="checkbox" name="dow" value="${i}" ${(p?.daysOfWeek || []).includes(i) ? 'checked' : ''}/> ${d}</label>`).join('')}</div></div></form>`,
-      footerHtml: '<button class="btn btn-secondary" data-x="c">Cancel</button><button class="btn btn-primary" data-x="s">Save offer</button>' });
-    const f = m.querySelector('#pf'), $ = (s) => m.querySelector(s);
-    const sync = () => { const t = f.type.value, s = f.scope.value; $('#pf-val').classList.toggle('hidden', t === 'MULTI_BUY'); $('#pf-buy').classList.toggle('hidden', t !== 'MULTI_BUY'); $('#pf-pay').classList.toggle('hidden', t !== 'MULTI_BUY'); $('#pf-cats').classList.toggle('hidden', s !== 'CATEGORIES'); $('#pf-prods').classList.toggle('hidden', s !== 'PRODUCTS'); };
-    const chosen = () => { $('#pf-chosen').innerHTML = [...sel.products].map(([id, n]) => `<span class="badge badge-neutral" style="margin:2px">${esc(n)} <a href="#" data-rm="${id}">✕</a></span>`).join(' ') || '<span class="text-muted">None chosen</span>'; $('#pf-chosen').querySelectorAll('[data-rm]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); sel.products.delete(a.dataset.rm); chosen(); })); };
-    f.type.addEventListener('change', sync); f.scope.addEventListener('change', sync); sync(); chosen();
-    $('#pf-q').addEventListener('input', window.UI.debounce(async (e) => {
-      const t = e.target.value.trim(); if (t.length < 2) { $('#pf-res').innerHTML = ''; return; }
-      try { const { data } = await A().get('/products', { search: t, limit: 8, status: 'active' }); $('#pf-res').innerHTML = (data.items || []).map((x) => `<div><a href="#" data-add="${x._id}" data-n="${esc(x.name)}">+ ${esc(x.name)}</a></div>`).join('') || '<span class="text-muted">No match</span>'; $('#pf-res').querySelectorAll('[data-add]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); sel.products.set(a.dataset.add, a.dataset.n); chosen(); })); } catch { /* ignore */ }
-    }));
-    $('[data-x="c"]').addEventListener('click', () => window.UI.closeModal());
-    const save = $('[data-x="s"]');
-    save.addEventListener('click', async () => {
-      if (!f.reportValidity()) return;
-      const t = f.type.value, s = f.scope.value;
-      const d = { name: f.name.value.trim(), type: t, scope: s, startsAt: new Date(f.startsAt.value).toISOString(), endsAt: new Date(f.endsAt.value).toISOString(), minQty: Number(f.minQty.value) || 0,
-        daysOfWeek: [...f.querySelectorAll('[name="dow"]:checked')].map((x) => Number(x.value)),
-        categoryIds: s === 'CATEGORIES' ? [...f.categoryIds.selectedOptions].map((o) => o.value) : [], productIds: s === 'PRODUCTS' ? [...sel.products.keys()] : [] };
-      if (t === 'MULTI_BUY') { d.buyQty = Number(f.buyQty.value); d.payQty = Number(f.payQty.value); } else d.value = Number(f.value.value);
-      if (s === 'PRODUCTS' && !d.productIds.length) return window.UI.toast.error('Choose at least one product');
-      if (s === 'CATEGORIES' && !d.categoryIds.length) return window.UI.toast.error('Choose at least one category');
-      window.UI.setButtonLoading(save, true, 'Saving…');
-      try { p ? await A().put(`/shop/promotions/${p._id}`, d) : await A().post('/shop/promotions', d); window.UI.closeModal(); window.UI.toast.success('Offer saved'); promos(); }
-      catch (e) { err(e); window.UI.setButtonLoading(save, false); }
-    });
+  function promoForm(p) {
+    if (!window.PromoBuilder) return window.UI.toast.error('Deal builder did not load. Refresh the page.');
+    window.PromoBuilder.open(p, { onSaved: (n, o) => { if (o.printLabels) { window.OfferLabels && (window.OfferLabelsStart = 'promos'); show('offerlabels'); } else promos(); } });
   }
 
   // ---------------- bulk prices

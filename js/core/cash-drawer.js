@@ -82,17 +82,19 @@
   function isSupported() { return 'serial' in navigator || 'usb' in navigator; }
 
   function status() {
-    const connected = !!link;
+    const driverMode = cfg.mode === 'driver';
+    const connected = !!link || driverMode;
     return {
       enabled: !!cfg.enabled,
       supported: isSupported(),
       serialSupported: 'serial' in navigator,
       usbSupported: 'usb' in navigator,
       connected,
-      kind: link ? link.kind : null,
-      label: link ? link.label : '',
+      kind: link ? link.kind : (driverMode ? 'driver' : null),
+      label: link ? link.label : (driverMode ? 'Printer driver (drawer opens when the receipt prints)' : ''),
+      driverMode,
       calibrated: cfg.closedBit != null,
-      canSense: connected && senseOk && cfg.closedBit != null,
+      canSense: !!link && senseOk && cfg.closedBit != null,
       pin: cfg.pin,
       baud: cfg.baud,
       cmd: cfg.cmd,
@@ -217,6 +219,38 @@
   /* ------------------------------------------------------------------ *
    * Connecting
    * ------------------------------------------------------------------ */
+  const OS = /Windows/i.test(navigator.userAgent) ? 'windows' : /Android/i.test(navigator.userAgent) ? 'android' : /Linux|X11|CrOS/i.test(navigator.userAgent) ? 'linux' : /Mac/i.test(navigator.userAgent) ? 'mac' : 'other';
+
+  /** True when the browser was refused by the operating system ("Access denied" / "Permission denied" / cannot claim interface). */
+  function isOsBlocked(err) {
+    const t = `${err && err.name || ''} ${err && err.message || ''}`;
+    return !!(err && err.osBlocked) || /access denied|permission denied|insufficient permissions|unable to claim|failed to claim|SecurityError|in use|busy/i.test(t);
+  }
+
+  /** Plain-language reason + the one fix that applies to this computer. */
+  function osBlockedHelp() {
+    if (OS === 'windows') return 'Windows is already holding this printer with its own printer driver (that is why receipts print), so the browser is not allowed to open it directly. The POS now uses "Printer driver" mode: set the drawer to open from the printer driver - Windows Settings > Printers & scanners > your printer > Printing preferences > Device settings / Advanced > "Open cash drawer" = "After printing" (or "Before printing"). Then tap "Print test slip".';
+    if (OS === 'linux') return 'Linux does not give the browser permission to use this USB printer. Run docs/linux-printer-permission.sh once (sudo), unplug and replug the printer, then tap Connect USB printer again. Until then the POS uses "Printer driver" mode.';
+    return 'This computer does not allow the browser to open the USB printer directly. The POS now uses "Printer driver" mode: set the printer driver to open the cash drawer when it prints, then tap "Print test slip".';
+  }
+
+  /** Receipts keep printing through the OS driver; the drawer is opened by the driver. Nothing is sent over USB, so nothing can be "denied". */
+  async function useDriverMode() {
+    await dropLink();
+    cfg.mode = 'driver';
+    writeJson(CFG_KEY, cfg);
+    lastError = '';
+    emit('connection');
+  }
+
+  function printTestSlip() {
+    const html = '<html><head><title>Drawer test</title><style>@page{margin:0}body{font:13px monospace;width:260px;margin:6px}</style></head><body><b>DRAWER TEST</b><br/>' + esc(new Date().toLocaleString()) + '<br/>The cash drawer should open now.<br/>.</body></html>';
+    const f = document.createElement('iframe');
+    f.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+    document.body.appendChild(f);
+    f.contentDocument.open(); f.contentDocument.write(html); f.contentDocument.close();
+    setTimeout(() => { try { f.contentWindow.focus(); f.contentWindow.print(); } catch { /* ignore */ } setTimeout(() => f.remove(), 3000); }, 200);
+  }
   async function adoptSerial(p, remember = true) {
     await dropLink();
     try { await p.close(); } catch { /* it was not open */ }
@@ -239,8 +273,14 @@
 
   async function adoptUsb(dev, remember = true) {
     await dropLink();
-    await dev.open();
-    if (!dev.configuration) await dev.selectConfiguration(1);
+    try {
+      await dev.open();
+      if (!dev.configuration) await dev.selectConfiguration(1);
+    } catch (err) {
+      try { await dev.close(); } catch { /* ignore */ }
+      if (isOsBlocked(err)) { const e = new Error(osBlockedHelp()); e.osBlocked = true; throw e; }
+      throw err;
+    }
 
     // Prefer a printer-class (7) interface, otherwise any interface with a bulk OUT endpoint.
     let found = null;
@@ -261,11 +301,12 @@
     if (!found) { try { await dev.close(); } catch { /* ignore */ } throw new Error('No printer endpoint found on this USB device.'); }
 
     try {
-      await dev.claimInterface(found.iface);
+      try { await dev.claimInterface(found.iface); }
+      catch (e1) { try { await dev.reset(); } catch { /* ignore */ } await dev.claimInterface(found.iface); } // one retry after a reset
       if (found.alt) await dev.selectAlternateInterface(found.iface, found.alt);
     } catch (err) {
       try { await dev.close(); } catch { /* ignore */ }
-      throw new Error('Could not take control of the printer. On Windows install the WinUSB driver for it (e.g. with Zadig), or use the Serial / COM option.');
+      const e = new Error(osBlockedHelp()); e.osBlocked = true; throw e;
     }
 
     usbDev = dev;
@@ -286,7 +327,14 @@
   async function connectUsb() {
     if (!('usb' in navigator)) throw new Error('This browser has no WebUSB support. Use Chrome or Edge.');
     const dev = await navigator.usb.requestDevice({ filters: [{ classCode: 7 }, { classCode: 255 }] });
-    await adoptUsb(dev, true);
+    try {
+      await adoptUsb(dev, true);
+    } catch (err) {
+      if (!err || !err.osBlocked) throw err;
+      await useDriverMode();               // no error for the cashier: the driver opens the drawer
+      return { fallback: 'driver', message: err.message };
+    }
+    return { fallback: null };
   }
 
   async function disconnect() {
@@ -348,7 +396,10 @@
         const dev = devs.find((d) => !cfg.usb || (d.vendorId === cfg.usb.vendorId && d.productId === cfg.usb.productId));
         if (dev) { await adoptUsb(dev, false); return !!link; }
       }
-    } catch (err) { console.warn('CashDrawer: reconnect failed', err); }
+    } catch (err) {
+      console.warn('CashDrawer: reconnect failed', err);
+      if (err && err.osBlocked) { await useDriverMode(); return false; }
+    }
     return false;
   }
 
@@ -360,6 +411,7 @@
   /** Sends the open pulse. Never reports success unless the bytes really went to the printer; one automatic reconnect + retry on failure. */
   async function open(opts = {}) {
     const cmd = opts.cmd || cfg.cmd || 'auto';
+    if (cfg.mode === 'driver') { lastError = ''; return { ok: true, via: 'driver' }; } // the printer driver opens the drawer with the receipt
     for (let attempt = 0; attempt < 2; attempt++) {
       if (!link && !(await reconnect())) {
         lastError = cfg.mode === 'none' ? 'No printer / drawer is connected to this till. Open Cash drawer settings and connect it.' : 'The printer is not connected (unplugged, switched off, or the browser lost permission). Open Cash drawer settings and connect it again.';
@@ -609,13 +661,15 @@
         <div class="drawer-setup-actions">
           ${st.usbSupported ? '<button class="btn btn-secondary btn-sm" data-act="usb">Connect USB printer</button>' : ''}
           ${st.serialSupported ? '<button class="btn btn-secondary btn-sm" data-act="serial">Connect Serial / COM</button>' : ''}
-          ${st.connected ? '<button class="btn btn-primary btn-sm" data-act="find">Find my drawer</button>' : ''}
-          ${st.connected ? '<button class="btn btn-secondary btn-sm" data-act="test">Test open</button>' : ''}
-          ${st.connected ? '<button class="btn btn-secondary btn-sm" data-act="calibrate">Calibrate (drawer closed)</button>' : ''}
+          ${st.driverMode ? '<button class="btn btn-primary btn-sm" data-act="slip">Print test slip</button>' : '<button class="btn btn-ghost btn-sm" data-act="driver">Use printer driver (no USB access)</button>'}
+          ${st.connected && !st.driverMode ? '<button class="btn btn-primary btn-sm" data-act="find">Find my drawer</button>' : ''}
+          ${st.connected && !st.driverMode ? '<button class="btn btn-secondary btn-sm" data-act="test">Test open</button>' : ''}
+          ${st.connected && !st.driverMode ? '<button class="btn btn-secondary btn-sm" data-act="calibrate">Calibrate (drawer closed)</button>' : ''}
           ${st.connected ? '<button class="btn btn-ghost btn-sm" data-act="disconnect">Disconnect</button>' : ''}
         </div>
         ${st.lastError ? `<div class="drawer-setup-note warn" style="margin-top:var(--space-3)"><strong>Drawer problem:</strong> ${esc(st.lastError)}</div>` : ''}
-        ${st.connected && !st.answering ? '<div class="drawer-setup-note warn" style="margin-top:var(--space-3)">The port is open, but the printer is not answering the status request, so the system cannot confirm the drawer opened. Use <strong>Find my drawer</strong> or <strong>Test open</strong> and watch the drawer.</div>' : ''}
+        ${st.driverMode ? `<div class="drawer-setup-note" style="margin-top:var(--space-3)">${esc(osBlockedHelp())}</div>` : ''}
+        ${st.connected && !st.driverMode && !st.answering ? '<div class="drawer-setup-note warn" style="margin-top:var(--space-3)">The port is open, but the printer is not answering the status request, so the system cannot confirm the drawer opened. Use <strong>Find my drawer</strong> or <strong>Test open</strong> and watch the drawer.</div>' : ''}
         <div class="form-row" style="margin-top:var(--space-4)">
           <div class="field">
             <label for="cd-cmd">Open command</label>
@@ -653,7 +707,9 @@
       `;
 
       body.querySelector('#cd-enabled')?.addEventListener('change', () => run(() => setEnabled(false)));
-      body.querySelector('[data-act="usb"]')?.addEventListener('click', () => run(async () => { await connectUsb(); window.UI.toast.success('Printer connected'); }));
+      body.querySelector('[data-act="usb"]')?.addEventListener('click', () => run(async () => { const r = await connectUsb(); if (r && r.fallback === 'driver') window.UI.toast.success('Printer driver mode is on - receipts print as before'); else window.UI.toast.success('Printer connected'); }));
+      body.querySelector('[data-act="driver"]')?.addEventListener('click', () => run(useDriverMode));
+      body.querySelector('[data-act="slip"]')?.addEventListener('click', () => run(async () => { printTestSlip(); }));
       body.querySelector('[data-act="serial"]')?.addEventListener('click', () => run(async () => { await connectSerial(); window.UI.toast.success('Printer connected'); }));
       body.querySelector('[data-act="disconnect"]')?.addEventListener('click', () => run(disconnect));
       body.querySelector('[data-act="test"]')?.addEventListener('click', () => run(async () => {
@@ -719,7 +775,7 @@
       }
     } catch (err) {
       console.warn('CashDrawer: could not reconnect automatically', err);
-      await dropLink();
+      if (err && err.osBlocked) { await useDriverMode(); } else { await dropLink(); }
     }
 
     const saved = readJson(LOCK_KEY);
@@ -773,6 +829,8 @@
     readState,
     connectSerial,
     connectUsb,
+    useDriverMode,
+    printTestSlip,
     disconnect,
     calibrate,
     test,
