@@ -97,7 +97,7 @@
         const twin = Array.from(opts.scope.querySelectorAll('input[name="barcode"], input[name^="v-barcode-"], #p-pk-barcode'))
           .some((el) => el !== input && normalize(el.value) === code
             && !((input.name === 'barcode' && /^v-barcode-/.test(el.name || '')) || (el.name === 'barcode' && /^v-barcode-/.test(input.name || ''))) // a variant may share its product's barcode
-            && !((input.name === 'barcode' && el.id === 'p-pk-barcode') || (el.name === 'barcode' && input.id === 'p-pk-barcode'))); // so may the pack / dozen (it is auto-filled from the product barcode)
+            && !((input.name === 'barcode' && el.id === 'p-pk-barcode') || (el.name === 'barcode' && input.id === 'p-pk-barcode'))); // so may the pack / dozen (only when the user copies it on purpose with "Same as product")
         if (twin) { setState('dup', `⚠ Barcode ${code} is already used in another field of this form.`); return true; }
       }
       if (!final) { setState(''); return false; }                                       // while typing: wait for the pause

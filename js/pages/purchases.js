@@ -1084,7 +1084,7 @@
       });
       document.querySelectorAll('#purchases-tbody [data-action="print"]').forEach((btn) => {
         btn.addEventListener('click', async () => {
-          try { const { data } = await window.Api.get(`/purchases/${btn.closest('tr').dataset.id}`); printPurchase(data.purchase); }
+          try { const { data } = await window.Api.get(`/purchases/${btn.closest('tr').dataset.id}`); openPrintChooser(data.purchase); }
           catch (err) { window.UI.toast.error(err.message || 'Could not load the purchase'); }
         });
       });
@@ -1097,123 +1097,275 @@
   }
 
   /* ---------------- print a purchase ---------------- */
-  /** Shop name, location and phone for the printout: the purchase's branch first, then the business record (each is optional; a role that may not read one simply skips it). */
+  /** Shop name, location, phone, email, PIN and logo for the printout: the purchase's branch first, then the business record (each is optional; a role that may not read one simply skips it). */
   let printHeadCache = null;
   async function printHeader(p) {
     const k = String(p.branchId || '');
     if (printHeadCache && printHeadCache.k === k) return printHeadCache.v;
     const prof = (window.AppShell.getBusinessProfile && window.AppShell.getBusinessProfile()) || {};
-    const v = { name: prof.name || '', address: '', phone: '', kraPin: '', branchName: '' };
+    const v = { name: prof.name || '', address: '', phone: '', email: '', kraPin: '', branchName: '', logo: '' };
     const bid = p.branchId && (p.branchId._id || p.branchId);
     try { const { data } = await window.Api.get(`/branches/${bid}`); const b = data.branch || {}; v.branchName = b.name || ''; v.address = b.address || ''; v.phone = b.phone || ''; } catch (e) { /* no branch access */ }
-    try { const { data } = await window.Api.get('/business'); const b = data.business || {}; v.name = b.name || v.name; v.address = v.address || b.address || ''; v.phone = v.phone || b.phone || ''; v.kraPin = b.kraPin || b.taxPin || ''; } catch (e) { /* no settings access */ }
+    try {
+      const { data } = await window.Api.get('/business'); const b = data.business || {};
+      v.name = b.name || v.name; v.address = v.address || b.address || ''; v.phone = v.phone || b.phone || '';
+      v.email = b.email || ''; v.kraPin = b.kraPin || b.taxPin || '';
+      const logo = b.logo || (b.receiptSettings && b.receiptSettings.logo) || '';
+      v.logo = /^(https?:|data:image\/)/i.test(String(logo)) ? String(logo) : '';
+    } catch (e) { /* no settings access */ }
     printHeadCache = { k, v };
     return v;
   }
 
-  async function printPurchase(p) {
-    const head = await printHeader(p);
-    const M = (n) => window.UI.formatMoney(Number(n) || 0);
-    const D = (d) => (d ? window.UI.formatDate(d) : '—');
-    const N = (n) => { const x = Math.round((Number(n) || 0) * 1000) / 1000; return x.toLocaleString('en-KE', { maximumFractionDigits: 3 }); };
-    const biz = head;
-    const sup = p.supplierId || {};
-    const user = (window.AppShell.getUser && window.AppShell.getUser()) || {};
-    const items = p.items || [];
-    const vatTxt = p.vatMode && p.vatMode !== 'NONE' ? `${VAT_LABEL[p.vatMode]} @ ${p.vatRate}%` : 'No VAT';
-    const recvTone = { RECEIVED: '#15803d', PARTIAL: '#b45309', PENDING: '#475569' };
-    const payTone = { PAID: '#15803d', PARTIAL: '#b45309', UNPAID: '#b91c1c' };
-    const totalPieces = items.reduce((t, i) => t + (Number(i.quantity) || 0) * (Number(i.unitFactor) || 1), 0);
-    const totalRecv = items.reduce((t, i) => t + (Number(i.receivedQuantity) || 0) * (Number(i.unitFactor) || 1), 0);
-    const rows = items.map((i, k) => {
-      const f = Number(i.unitFactor) || 1; const q = Number(i.quantity) || 0;
-      const unit = i.unitName && i.unitName !== 'piece' ? esc(i.unitName) : 'pcs';
-      const recv = Number(i.receivedQuantity) || 0;
-      const rs = recv >= q ? 'Received' : recv > 0 ? 'Partial' : 'Pending';
-      const loc = i.receivedLocation === 'WAREHOUSE' ? 'Warehouse' : i.receivedLocation === 'RETAIL' ? 'Shop floor' : '';
-      return `<tr>
-        <td class="c">${k + 1}</td>
-        <td><b>${esc(i.nameSnapshot)}</b>${f > 1 ? `<div class="sub">1 ${unit} = ${N(f)} pieces &middot; ${N(q * f)} pieces total</div>` : ''}</td>
-        <td class="r">${N(q)} <span class="sub">${unit}</span></td>
-        <td class="r">${M(i.unitCost)}</td>
-        <td class="r">${Number(i.discount) > 0 ? M(i.discount) : '—'}</td>
-        <td class="r">${i.taxRate ? `${i.taxRate}%` : '—'}</td>
-        <td class="r"><b>${M(i.total)}</b><div class="sub">${M((Number(i.total) || 0) / (q * f || 1))} / piece</div></td>
-        <td class="c"><span class="pill ${rs.toLowerCase()}">${rs}</span><div class="sub">${recv ? `${N(recv)} of ${N(q)}` : ''}${loc ? `${recv ? ' &middot; ' : ''}${loc}` : ''}</div></td>
-      </tr>`;
-    }).join('');
+  const PRINT_FORMATS = {
+    a4: { label: 'A4 document', note: 'Full page, for filing or sending to the supplier' },
+    t80: { label: 'Thermal 80 mm', note: 'Receipt roll with every detail' },
+    t55: { label: 'Thermal 55 mm', note: 'Narrow roll, same details in a compact layout' },
+  };
+
+  /** Print button: pick A4 or a thermal roll (the last choice is remembered on this device). */
+  function openPrintChooser(p) {
+    if (!document.getElementById('pp-style')) {
+      const st = document.createElement('style'); st.id = 'pp-style';
+      st.textContent = '.pp-opt{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;margin-bottom:8px;padding:12px 14px;border:1.5px solid var(--color-border,#e5e7eb);border-radius:10px;background:var(--color-surface,#fff);font:inherit;color:inherit;text-align:left;cursor:pointer}.pp-opt b{font-size:14px}.pp-opt span{font-size:12px;color:var(--color-text-muted,#6b7280)}.pp-opt:hover,.pp-opt.on{border-color:var(--color-primary,#4f46e5)}.pp-opt.on{background:color-mix(in srgb,var(--color-primary,#4f46e5) 6%,transparent)}';
+      document.head.appendChild(st);
+    }
+    let last = 'a4';
+    try { const s = window.Storage.getPref('purchasePrintFormat', 'a4'); if (PRINT_FORMATS[s]) last = s; } catch (e) { /* default */ }
+    const modal = window.UI.openModal({
+      title: `Print ${p.purchaseNumber}`,
+      maxWidth: '420px',
+      bodyHtml: Object.entries(PRINT_FORMATS).map(([k, f]) => `<button type="button" class="pp-opt${k === last ? ' on' : ''}" data-fmt="${k}"><b>${esc(f.label)}</b><span>${esc(f.note)}</span></button>`).join(''),
+      footerHtml: '<button class="btn btn-secondary" data-action="close">Cancel</button>',
+    });
+    modal.querySelector('[data-action="close"]').addEventListener('click', window.UI.closeModal);
+    modal.querySelectorAll('[data-fmt]').forEach((b) => b.addEventListener('click', () => {
+      try { window.Storage.setPref('purchasePrintFormat', b.dataset.fmt); } catch (e) { /* ignore */ }
+      window.UI.closeModal();
+      printPurchase(p, b.dataset.fmt);
+    }));
+  }
+
+  /** Everything both layouts need, worked out once. Columns / rows with nothing to show are left out by the layouts. */
+  function purchaseModel(p, biz) {
+    const fmt = (n, d) => (Number(n) || 0).toLocaleString('en-KE', { minimumFractionDigits: d, maximumFractionDigits: d });
+    const m = {
+      M: (n) => window.UI.formatMoney(Number(n) || 0),
+      P: (n) => fmt(n, 2),
+      N: (n) => (Math.round((Number(n) || 0) * 1000) / 1000).toLocaleString('en-KE', { maximumFractionDigits: 3 }),
+      D: (d) => (d ? window.UI.formatDate(d) : ''),
+      biz,
+      sup: p.supplierId || {},
+      user: (window.AppShell.getUser && window.AppShell.getUser()) || {},
+      vat: p.vatMode && p.vatMode !== 'NONE',
+      vatTxt: p.vatMode && p.vatMode !== 'NONE' ? `${VAT_LABEL[p.vatMode]} @ ${p.vatRate}%` : 'No VAT',
+      stamp: new Date().toLocaleString('en-KE', { dateStyle: 'medium', timeStyle: 'short' }),
+    };
+    m.lines = (p.items || []).map((i, k) => {
+      const f = Number(i.unitFactor) || 1; const q = Number(i.quantity) || 0; const recv = Number(i.receivedQuantity) || 0;
+      return {
+        n: k + 1, name: i.nameSnapshot || '', unit: i.unitName && i.unitName !== 'piece' ? i.unitName : 'pcs', f, q,
+        pieces: q * f, cost: Number(i.unitCost) || 0, disc: Number(i.discount) || 0, tax: Number(i.taxRate) || 0, total: Number(i.total) || 0,
+        perPiece: (Number(i.total) || 0) / (q * f || 1), recv, recvState: recv >= q ? 'Received' : recv > 0 ? 'Partial' : 'Pending',
+        where: i.receivedLocation === 'WAREHOUSE' ? 'Warehouse' : i.receivedLocation === 'RETAIL' ? 'Shop floor' : '',
+      };
+    });
+    m.hasDisc = m.lines.some((l) => l.disc > 0);
+    m.hasTax = m.lines.some((l) => l.tax > 0);
+    m.showRecv = p.receivedStatus && p.receivedStatus !== 'PENDING';
+    m.pieces = m.lines.reduce((t, l) => t + l.pieces, 0);
+    m.piecesRecv = (p.items || []).reduce((t, i) => t + (Number(i.receivedQuantity) || 0) * (Number(i.unitFactor) || 1), 0);
+    m.statusTxt = [p.receivedStatus, p.paymentStatus].filter(Boolean).map((s) => String(s).charAt(0) + String(s).slice(1).toLowerCase()).join(' / ');
+    return m;
+  }
+
+  /** A4: plain, document-style layout (letterhead, who / when, one clean table, totals box, signatures). */
+  function a4Html(p, m) {
+    const { M, P, N, D, biz, sup, user } = m;
+    const kv = (k, v) => (v ? `<div><b>${esc(k)}:</b> ${v}</div>` : '');
+    const cols = 4 + (m.showRecv ? 1 : 0) + (m.hasDisc ? 1 : 0) + (m.hasTax ? 1 : 0);
+    const rows = m.lines.map((l) => `<tr>
+        <td class="c">${l.n}</td>
+        <td>${esc(l.name)}${l.f > 1 ? `<div class="sub">1 ${esc(l.unit)} = ${N(l.f)} pcs &middot; ${N(l.pieces)} pcs &middot; ${P(l.perPiece)} each</div>` : ''}</td>
+        <td>${esc(l.unit)}</td>
+        <td class="r">${N(l.q)}</td>
+        <td class="r">${P(l.cost)}</td>
+        ${m.hasDisc ? `<td class="r">${l.disc > 0 ? P(l.disc) : '-'}</td>` : ''}
+        ${m.hasTax ? `<td class="r">${l.tax ? `${N(l.tax)}%` : '-'}</td>` : ''}
+        <td class="r b">${P(l.total)}</td>
+        ${m.showRecv ? `<td>${l.recvState}${l.recv ? `<div class="sub">${N(l.recv)} of ${N(l.q)}${l.where ? ` &middot; ${esc(l.where)}` : ''}</div>` : ''}</td>` : ''}
+      </tr>`).join('');
     const css = `
-      @page{size:A4;margin:12mm}
+      @page{size:A4;margin:10mm 12mm 12mm}
       *{box-sizing:border-box}
-      body{font:12px/1.45 "Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:#0f172a;margin:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-      .top{display:flex;justify-content:space-between;align-items:flex-start;gap:20px;padding-bottom:14px;border-bottom:3px solid #4f46e5}
-      .biz h1{margin:0 0 3px;font-size:20px;letter-spacing:-.3px}
-      .biz div{color:#475569;font-size:11.5px}
-      .doc{text-align:right}
-      .doc .t{font-size:22px;font-weight:800;color:#4f46e5;letter-spacing:.06em;text-transform:uppercase}
-      .doc .n{font-size:15px;font-weight:700;margin-top:2px}
-      .badges{margin-top:6px;display:flex;gap:6px;justify-content:flex-end}
-      .badge{display:inline-block;padding:3px 10px;border-radius:999px;color:#fff;font-size:10.5px;font-weight:700;letter-spacing:.04em}
-      .cards{display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:12px;margin:16px 0}
-      .card{border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;background:#f8fafc}
-      .card h3{margin:0 0 6px;font-size:10px;letter-spacing:.09em;text-transform:uppercase;color:#64748b}
-      .kv{display:flex;justify-content:space-between;gap:10px;padding:2px 0}
-      .kv span:first-child{color:#64748b}.kv span:last-child{font-weight:600;text-align:right}
-      table{width:100%;border-collapse:collapse}
-      thead th{background:#4f46e5;color:#fff;font-size:10px;letter-spacing:.06em;text-transform:uppercase;text-align:left;padding:8px 7px}
-      thead th.r,td.r{text-align:right}thead th.c,td.c{text-align:center}
-      tbody td{padding:7px;border-bottom:1px solid #e2e8f0;vertical-align:top}
-      tbody tr:nth-child(even){background:#f8fafc}
-      tr{break-inside:avoid}
-      .sub{color:#64748b;font-size:10.5px;font-weight:400}
-      .pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:700}
-      .pill.received{background:#dcfce7;color:#166534}.pill.partial{background:#fef3c7;color:#92400e}.pill.pending{background:#e2e8f0;color:#334155}
-      .bottom{display:grid;grid-template-columns:1fr 280px;gap:18px;margin-top:16px;break-inside:avoid}
-      .notes{border:1px dashed #cbd5e1;border-radius:10px;padding:10px 12px;min-height:70px}
-      .notes h3{margin:0 0 4px;font-size:10px;letter-spacing:.09em;text-transform:uppercase;color:#64748b}
-      .tot .row{display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px solid #e2e8f0}
-      .tot .grand{background:#4f46e5;color:#fff;border-radius:8px;padding:9px 10px;margin:6px 0;font-size:15px;font-weight:800;border:0}
-      .tot .bal{font-weight:800;color:#b91c1c}
-      .sign{display:grid;grid-template-columns:repeat(3,1fr);gap:28px;margin-top:46px;break-inside:avoid}
-      .sign div{border-top:1px solid #0f172a;padding-top:5px;text-align:center;font-size:10.5px;color:#475569}
-      .foot{margin-top:18px;text-align:center;color:#94a3b8;font-size:10px}
+      html,body{margin:0}
+      body{font:11px/1.45 "Helvetica Neue",Helvetica,Arial,sans-serif;color:#111;font-variant-numeric:tabular-nums;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+      .head{display:flex;justify-content:space-between;align-items:flex-start;gap:24px}
+      .brand img{max-height:54px;max-width:200px;display:block;margin-bottom:4px}
+      .brand .bn{font-size:22px;font-weight:700;letter-spacing:-.3px;line-height:1.15}
+      .brand .br{color:#555;margin-top:2px}
+      .co{text-align:right;font-size:10.5px;color:#333;line-height:1.55}
+      .co .cn{font-weight:700;font-size:11.5px;color:#111}
+      h1{margin:16px 0 8px;font-size:15px;letter-spacing:.14em;text-transform:uppercase}
+      .meta{display:flex;justify-content:space-between;gap:24px;margin-bottom:14px;line-height:1.7}
+      .meta .r{text-align:right}
+      .meta b{font-weight:700}
+      table.items{width:100%;border-collapse:collapse}
+      .items thead{display:table-header-group}
+      .items th{background:#e6e6e6;font-size:9.5px;letter-spacing:.05em;text-transform:uppercase;text-align:left;padding:6px 8px;border-bottom:1px solid #bdbdbd}
+      .items td{padding:4px 8px;border-bottom:1px solid #e3e3e3;vertical-align:top}
+      .items tbody tr:nth-child(even) td{background:#f5f5f5}
+      .items tr{break-inside:avoid}
+      .r{text-align:right}.c{text-align:center}.b{font-weight:700}
+      .items th.r{text-align:right;white-space:nowrap}.items th.c{text-align:center}
+      .sub{color:#666;font-size:9px;line-height:1.3}
+      .under{display:flex;justify-content:space-between;align-items:flex-start;gap:24px;margin-top:14px;break-inside:avoid}
+      .notes{flex:1;font-size:10.5px;color:#333;padding-top:2px;max-width:55%}
+      .notes b{display:block;margin-bottom:2px;color:#111}
+      table.tot{border-collapse:collapse;min-width:250px}
+      .tot td{border:1px solid #d0d0d0;padding:6px 10px}
+      .tot td:first-child{background:#f0f0f0;font-weight:700}
+      .tot td:last-child{text-align:right;font-weight:600;white-space:nowrap}
+      .tot tr.g td{font-size:13px;font-weight:800;background:#111;color:#fff;border-color:#111}
+      .tot tr.due td{font-weight:800}
+      .sign{display:flex;gap:40px;margin-top:24px;break-inside:avoid}
+      .sign div{flex:1;border-top:1px solid #111;padding-top:4px;font-weight:700;font-size:10.5px}
+      .sign span{display:block;font-weight:400;color:#555;margin-top:1px}
+      .foot{margin-top:12px;text-align:center;font-size:9.5px;font-weight:700;color:#444}
     `;
-    const html = `<!doctype html><html><head><meta charset="utf-8"><title>Purchase ${esc(p.purchaseNumber)}</title><style>${css}</style></head><body>
-      <div class="top">
-        <div class="biz"><h1>${esc(biz.name || 'Purchase order')}</h1>${biz.branchName && biz.branchName !== biz.name ? `<div style="font-weight:600">${esc(biz.branchName)}</div>` : ''}${biz.address ? `<div>${esc(biz.address)}</div>` : ''}${biz.phone ? `<div>Tel: ${esc(biz.phone)}</div>` : ''}${biz.kraPin ? `<div>KRA PIN: ${esc(biz.kraPin)}</div>` : ''}</div>
-        <div class="doc"><div class="t">Purchase</div><div class="n">${esc(p.purchaseNumber)}</div>
-          <div class="badges"><span class="badge" style="background:${recvTone[p.receivedStatus] || '#475569'}">${esc(p.receivedStatus || '')}</span><span class="badge" style="background:${payTone[p.paymentStatus] || '#475569'}">${esc(p.paymentStatus || '')}</span>${p.returnStatus && p.returnStatus !== 'NONE' ? `<span class="badge" style="background:#7c3aed">RETURN ${esc(p.returnStatus)}</span>` : ''}</div></div>
+    return `<!doctype html><html><head><meta charset="utf-8"><title>Purchase ${esc(p.purchaseNumber)}</title><style>${css}</style></head><body>
+      <div class="head">
+        <div class="brand">${biz.logo ? `<img src="${esc(biz.logo)}" alt="" />` : ''}<div class="bn">${esc(biz.name || 'Purchase order')}</div>${biz.branchName && biz.branchName !== biz.name ? `<div class="br">${esc(biz.branchName)}</div>` : ''}</div>
+        <div class="co">${biz.address ? `<div>${esc(biz.address)}</div>` : ''}${biz.phone ? `<div>Tel: ${esc(biz.phone)}</div>` : ''}${biz.email ? `<div>Email: ${esc(biz.email)}</div>` : ''}${biz.kraPin ? `<div>TAX PIN NO: ${esc(biz.kraPin)}</div>` : ''}</div>
       </div>
-      <div class="cards">
-        <div class="card"><h3>Supplier</h3><div style="font-size:14px;font-weight:700">${esc(sup.name || '—')}</div>${sup.phone ? `<div class="sub">Tel: ${esc(sup.phone)}</div>` : ''}${p.invoiceNumber ? `<div class="kv" style="margin-top:6px"><span>Supplier invoice #</span><span>${esc(p.invoiceNumber)}</span></div>` : ''}${p.invoiceDate ? `<div class="kv"><span>Invoice date</span><span>${D(p.invoiceDate)}</span></div>` : ''}</div>
-        <div class="card"><h3>Purchase details</h3><div class="kv"><span>Purchase date</span><span>${D(p.purchaseDate)}</span></div><div class="kv"><span>Due date</span><span>${D(p.dueDate)}</span></div><div class="kv"><span>VAT</span><span>${esc(vatTxt)}</span></div><div class="kv"><span>Products</span><span>${items.length}</span></div></div>
-        <div class="card"><h3>Stock</h3><div class="kv"><span>Pieces ordered</span><span>${N(totalPieces)}</span></div><div class="kv"><span>Pieces received</span><span>${N(totalRecv)}</span></div><div class="kv"><span>Outstanding</span><span>${N(Math.max(0, totalPieces - totalRecv))}</span></div>${p.invoiceMatchStatus && p.invoiceMatchStatus !== 'NOT_RECORDED' ? `<div class="kv"><span>Invoice check</span><span>${esc(String(p.invoiceMatchStatus).replace(/_/g, ' '))}</span></div>` : ''}</div>
-      </div>
-      <table>
-        <thead><tr><th class="c" style="width:28px">#</th><th>Product</th><th class="r">Quantity</th><th class="r">Unit cost${p.vatMode && p.vatMode !== 'NONE' ? ' (ex-VAT)' : ''}</th><th class="r">Discount</th><th class="r">VAT</th><th class="r">Line total</th><th class="c">Received</th></tr></thead>
-        <tbody>${rows}</tbody>
-      </table>
-      <div class="bottom">
-        <div class="notes"><h3>Notes</h3>${p.notes ? esc(p.notes) : '<span class="sub">—</span>'}</div>
-        <div class="tot">
-          <div class="row"><span>Subtotal</span><span>${M(p.subtotal)}</span></div>
-          ${Number(p.discount) > 0 ? `<div class="row"><span>Discount</span><span>− ${M(p.discount)}</span></div>` : ''}
-          <div class="row"><span>VAT</span><span>${M(p.tax)}</span></div>
-          <div class="row grand"><span>TOTAL</span><span>${M(p.total)}</span></div>
-          ${Number(p.returnedAmount) > 0 ? `<div class="row"><span>Returned to supplier</span><span>− ${M(p.returnedAmount)}</span></div>` : ''}
-          <div class="row"><span>Amount paid</span><span>${M(p.amountPaid)}</span></div>
-          <div class="row bal"><span>Balance due</span><span>${M(p.balance)}</span></div>
+      <h1>Purchase order</h1>
+      <div class="meta">
+        <div>
+          ${kv('Supplier', esc(sup.name || '-'))}${kv('Phone', esc(sup.phone || ''))}${kv('Address', esc(sup.address || ''))}${kv('PIN NO', esc(sup.kraPin || sup.taxPin || sup.pin || ''))}${kv('Supplier invoice', esc(p.invoiceNumber || ''))}${kv('Invoice date', m.D(p.invoiceDate))}
+        </div>
+        <div class="r">
+          ${kv('Date', D(p.purchaseDate))}${kv('Doc No', esc(p.purchaseNumber))}${kv('Due date', D(p.dueDate))}${kv('VAT', esc(m.vat ? m.vatTxt : ''))}${kv('Status', esc(m.statusTxt))}${p.returnStatus && p.returnStatus !== 'NONE' ? kv('Returns', esc(String(p.returnStatus).charAt(0) + String(p.returnStatus).slice(1).toLowerCase())) : ''}
         </div>
       </div>
-      <div class="sign"><div>Prepared by${user.name ? ` (${esc(user.name)})` : ''}</div><div>Received by</div><div>Supplier / delivery rep</div></div>
-      <div class="foot">Printed ${esc(new Date().toLocaleString('en-KE'))} &middot; ${esc(p.purchaseNumber)}</div>
+      <table class="items">
+        <thead><tr><th class="c" style="width:26px">#</th><th>Product description</th><th>UOM</th><th class="r">Qty</th><th class="r">Unit cost${m.vat ? ' (ex-VAT)' : ''}</th>${m.hasDisc ? '<th class="r">Discount</th>' : ''}${m.hasTax ? '<th class="r">VAT</th>' : ''}<th class="r">Total</th>${m.showRecv ? '<th>Received</th>' : ''}</tr></thead>
+        <tbody>${rows || `<tr><td colspan="${cols + 2}" class="c sub">No items</td></tr>`}</tbody>
+      </table>
+      <div class="under">
+        <div class="notes">${p.notes ? `<b>Notes</b>${esc(p.notes)}` : ''}</div>
+        <table class="tot">
+          <tr><td>Subtotal</td><td>${M(p.subtotal)}</td></tr>
+          ${Number(p.discount) > 0 ? `<tr><td>Discount</td><td>- ${M(p.discount)}</td></tr>` : ''}
+          ${m.vat || Number(p.tax) > 0 ? `<tr><td>Tax</td><td>${M(p.tax)}</td></tr>` : ''}
+          <tr class="g"><td>Total</td><td>${M(p.total)}</td></tr>
+          ${Number(p.returnedAmount) > 0 ? `<tr><td>Returned to supplier</td><td>- ${M(p.returnedAmount)}</td></tr>` : ''}
+          ${Number(p.amountPaid) > 0 ? `<tr><td>Amount paid</td><td>${M(p.amountPaid)}</td></tr>` : ''}
+          ${Number(p.balance) > 0 || Number(p.amountPaid) > 0 ? `<tr class="due"><td>Balance due</td><td>${M(p.balance)}</td></tr>` : ''}
+        </table>
+      </div>
+      <div class="sign"><div>By: ${esc(user.name || '')}<span>Signature</span></div><div>Received by<span>Signature</span></div><div>Supplier / delivery rep<span>Signature</span></div></div>
+      <div class="foot">Generated on ${esc(m.stamp)} &middot; ${esc(p.purchaseNumber)}</div>
     </body></html>`;
+  }
+
+  /** Thermal roll (80 mm or 55 mm): one narrow column, black on white only, every detail on as few lines as possible. */
+  function thermalHtml(p, m, mm) {
+    const { M, P, N, D, biz, sup, user } = m;
+    const narrow = mm === 55;
+    const fs = narrow ? 10.5 : 12;
+    const row = (k, v, strong) => (v === '' || v == null ? '' : `<div class="row"><span>${esc(k)}</span><span${strong ? ' class="s"' : ''}>${v}</span></div>`);
+    const items = m.lines.map((l) => `
+      <div class="it">
+        <div class="nm">${l.n}. ${esc(l.name)}</div>
+        <div class="ln"><span>${N(l.q)} ${esc(l.unit)} x ${P(l.cost)}</span><span class="s">${P(l.total)}</span></div>
+        ${l.f > 1 ? `<div class="sm">= ${N(l.pieces)} pcs &middot; ${P(l.perPiece)} each</div>` : ''}
+        ${l.disc > 0 || l.tax > 0 ? `<div class="sm">${l.disc > 0 ? `Discount ${P(l.disc)}` : ''}${l.disc > 0 && l.tax > 0 ? ' &middot; ' : ''}${l.tax > 0 ? `VAT ${N(l.tax)}%` : ''}</div>` : ''}
+        ${m.showRecv ? `<div class="sm">${l.recvState}${l.recv ? ` ${N(l.recv)}/${N(l.q)}` : ''}${l.where ? ` &middot; ${esc(l.where)}` : ''}</div>` : ''}
+      </div>`).join('');
+    const css = `
+      @page{margin:0}
+      *{box-sizing:border-box;margin:0;padding:0}
+      html,body{background:#fff}
+      body{width:${mm}mm;padding:3mm ${narrow ? 3 : 4}mm 5mm;font:${fs}px/1.35 Arial,Helvetica,sans-serif;color:#000;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+      .c{text-align:center}
+      .biz{font-size:${narrow ? 14 : 17}px;font-weight:800;text-transform:uppercase;line-height:1.2;word-break:break-word}
+      .sm{font-size:${fs - 1.5}px}
+      .hr{border-top:1px dashed #000;margin:6px 0}
+      .hr.x{border-top:2px solid #000}
+      .title{font-size:${narrow ? 12 : 14}px;font-weight:800;letter-spacing:.12em;text-align:center}
+      .row,.ln{display:flex;justify-content:space-between;gap:6px;align-items:flex-start}
+      .row span:first-child{flex:none}
+      .row span:last-child{text-align:right;min-width:0;word-break:break-word}
+      .s{font-weight:700}
+      .it{padding:3px 0;border-bottom:1px dotted #000}
+      .it:last-child{border-bottom:0}
+      .it .nm{font-weight:700;word-break:break-word}
+      .ln span:last-child{flex:none}
+      .grand{display:flex;justify-content:space-between;gap:6px;background:#000;color:#fff;padding:5px 6px;margin:5px 0;font-size:${narrow ? 13 : 15}px;font-weight:800}
+      .due{display:flex;justify-content:space-between;gap:6px;border:2px solid #000;padding:4px 6px;margin-top:5px;font-size:${narrow ? 12 : 13.5}px;font-weight:800}
+      .sig{margin-top:6px}
+      .sig div{margin-top:${narrow ? 16 : 20}px;border-top:1px solid #000;padding-top:2px}
+      .foot{margin-top:8px;text-align:center}
+    `;
+    return `<!doctype html><html><head><meta charset="utf-8"><title>Purchase ${esc(p.purchaseNumber)}</title><style>${css}</style></head><body>
+      <div class="c">
+        <div class="biz">${esc(biz.name || 'Purchase order')}</div>
+        ${biz.branchName && biz.branchName !== biz.name ? `<div class="s">${esc(biz.branchName)}</div>` : ''}
+        ${biz.address ? `<div>${esc(biz.address)}</div>` : ''}${biz.phone ? `<div>Tel: ${esc(biz.phone)}</div>` : ''}${biz.kraPin ? `<div>PIN: ${esc(biz.kraPin)}</div>` : ''}
+      </div>
+      <div class="hr x"></div>
+      <div class="title">PURCHASE ORDER</div>
+      <div class="c s" style="font-size:${narrow ? 12 : 13}px">${esc(p.purchaseNumber)}</div>
+      <div class="hr"></div>
+      ${row('Date', D(p.purchaseDate), true)}${row('Supplier', esc(sup.name || '-'), true)}${row('Tel', esc(sup.phone || ''))}${row('Supplier inv', esc(p.invoiceNumber || ''))}${row('Due', D(p.dueDate))}${row('Status', esc(m.statusTxt))}${row('VAT', esc(m.vat ? m.vatTxt : ''))}${row('By', esc(user.name || ''))}
+      <div class="hr x"></div>
+      <div class="row s"><span>ITEM</span><span>TOTAL</span></div>
+      <div class="hr" style="margin-top:3px"></div>
+      ${items || '<div class="c sm">No items</div>'}
+      <div class="hr"></div>
+      ${row('Items', String(m.lines.length))}${row('Pieces', N(m.pieces))}${m.showRecv ? row('Pieces received', N(m.piecesRecv)) : ''}
+      <div class="hr"></div>
+      ${row('Subtotal', M(p.subtotal))}${Number(p.discount) > 0 ? row('Discount', `- ${M(p.discount)}`) : ''}${m.vat || Number(p.tax) > 0 ? row('VAT', M(p.tax)) : ''}
+      <div class="grand"><span>TOTAL</span><span>${M(p.total)}</span></div>
+      ${Number(p.returnedAmount) > 0 ? row('Returned to supplier', `- ${M(p.returnedAmount)}`) : ''}${Number(p.amountPaid) > 0 ? row('Paid', M(p.amountPaid)) : ''}
+      ${Number(p.balance) > 0 || Number(p.amountPaid) > 0 ? `<div class="due"><span>BALANCE DUE</span><span>${M(p.balance)}</span></div>` : ''}
+      ${p.notes ? `<div class="hr"></div><div class="sm"><b>Note:</b> ${esc(p.notes)}</div>` : ''}
+      <div class="sig"><div>Received by</div><div>Supplier / delivery rep</div></div>
+      <div class="hr" style="margin-top:10px"></div>
+      <div class="foot sm">Printed ${esc(m.stamp)}</div>
+    </body></html>`;
+  }
+
+  /** Prints html through a hidden frame. rollMm: a thermal roll, the page is cut to the exact length of the receipt (no blank paper). */
+  function printHtml(html, rollMm) {
     const f = document.createElement('iframe');
-    f.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+    f.style.cssText = `position:fixed;left:-10000px;top:0;width:${rollMm ? `${rollMm}mm` : '210mm'};height:1200px;border:0`;
     document.body.appendChild(f);
     const d = f.contentWindow.document; d.open(); d.write(html); d.close();
-    const go = () => { try { f.contentWindow.focus(); f.contentWindow.print(); } catch (e) { window.UI.toast.error('Could not open the print window'); } setTimeout(() => f.remove(), 60000); };
-    if (f.contentWindow.document.readyState === 'complete') setTimeout(go, 150); else f.onload = () => setTimeout(go, 150);
+    let done = false;
+    const go = () => {
+      if (done) return; done = true;
+      try {
+        if (rollMm) {
+          const mm = Math.ceil((f.contentWindow.document.documentElement.scrollHeight * 25.4) / 96) + 4;
+          const st = f.contentWindow.document.createElement('style');
+          st.textContent = `@page{size:${rollMm}mm ${mm}mm;margin:0}`;
+          f.contentWindow.document.head.appendChild(st);
+        }
+        f.contentWindow.focus(); f.contentWindow.print();
+      } catch (e) { window.UI.toast.error('Could not open the print window'); }
+      setTimeout(() => f.remove(), 60000);
+    };
+    if (f.contentWindow.document.readyState === 'complete') setTimeout(go, 200); else f.onload = () => setTimeout(go, 200);
+    setTimeout(go, 1500); // images (logo) that never finish must not block printing
+  }
+
+  async function printPurchase(p, format) {
+    const head = await printHeader(p);
+    const m = purchaseModel(p, head);
+    if (format === 't80') return printHtml(thermalHtml(p, m, 80), 80);
+    if (format === 't55') return printHtml(thermalHtml(p, m, 55), 55);
+    return printHtml(a4Html(p, m));
   }
 
   /* ---------------- detail ---------------- */
@@ -1263,7 +1415,7 @@
     if (gallery) bindCards(gallery, (purchase.attachments || []).map(remoteItem));
 
     modal.querySelector('[data-action="close"]').addEventListener('click', window.UI.closeModal);
-    modal.querySelector('[data-action="print"]').addEventListener('click', () => printPurchase(purchase));
+    modal.querySelector('[data-action="print"]').addEventListener('click', () => openPrintChooser(purchase));
     modal.querySelector('[data-action="return-goods"]')?.addEventListener('click', () => { window.UI.closeModal(); openReturnWizard(purchase._id); });
     modal.querySelector('[data-action="receive"]')?.addEventListener('click', () => { window.UI.closeModal(); openReceiveDialog(purchase); });
     modal.querySelector('[data-action="pay"]')?.addEventListener('click', () => {

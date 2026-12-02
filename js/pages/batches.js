@@ -26,6 +26,7 @@
 
   function setView(v) {
     view = v;
+    if (v !== 'expiry' && stopScan) { stopScan(); stopScan = null; }
     contentEl.querySelectorAll('.tab-btn').forEach((x) => x.classList.toggle('active', x.dataset.v === v));
     show();
   }
@@ -125,30 +126,204 @@
   }
   const stamp = () => `Printed ${new Date().toLocaleString()}`;
 
+  /* ---- Expiry watch: search bar (type or scan) + filters. The list is already loaded, so everything filters instantly in the browser. ---- */
+  const ex = { q: '', urgency: '', bstatus: '', loc: '', cat: '', sort: 'soonest' };
+  let exData = null;            // { expired, expiring, expiredCostValue, expiringCostValue } for the selected number of days
+  let stopScan = null;          // stops the always-on hardware scanner listener when the Expiry watch tab is left
+  const codeCache = new Map();  // scanned / typed code -> product id ('' when no product has that code)
+  let codeSeq = 0;
+
+  const pidOf = (b) => String((b.productId && (b.productId._id || b.productId)) || '');
+  const catOf = (b) => { const c = b.productId && (b.productId.categoryId || b.productId.category); return c && typeof c === 'object' ? String(c.name || '') : ''; };
+  const bucket = (b) => { if (!b.expiryDate) return 'later'; const d = daysLeft(b.expiryDate); return d < 0 ? 'expired' : d <= thr.criticalDays ? 'critical' : d <= thr.warningDays ? 'warning' : 'later'; };
+  const hayOf = (b) => [b.productId && b.productId.name, b.productId && b.productId.sku, b.productId && b.productId.barcode, b.productId && b.productId.brand, b.batchNumber].filter(Boolean).join(' ').toLowerCase();
+  const looksLikeCode = (q) => /^[0-9A-Za-z._-]{6,}$/.test(q) && /\d/.test(q);
+  const exFiltersOn = () => !!(ex.q || ex.urgency || ex.bstatus || ex.loc || ex.cat);
+
+  function exPass(b) {
+    if (ex.urgency && bucket(b) !== ex.urgency) return false;
+    if (ex.bstatus && b.status !== ex.bstatus) return false;
+    if (ex.loc && (b.location || 'RETAIL') !== ex.loc) return false;
+    if (ex.cat && catOf(b) !== ex.cat) return false;
+    if (ex.q) {
+      const hay = hayOf(b);
+      const terms = ex.q.toLowerCase().split(/\s+/).filter(Boolean);
+      if (!terms.every((t) => hay.includes(t))) {
+        const id = codeCache.get(ex.q.trim());          // a barcode of the product (or of one of its packs) found on the server
+        if (!id || id !== pidOf(b)) return false;
+      }
+    }
+    return true;
+  }
+  const exSort = (list) => {
+    const t = (b) => (b.expiryDate ? new Date(b.expiryDate).getTime() : Infinity);
+    const nm = (b) => String((b.productId && b.productId.name) || '').toLowerCase();
+    const by = { soonest: (a, b) => t(a) - t(b), latest: (a, b) => t(b) - t(a), name: (a, b) => nm(a).localeCompare(nm(b)), qty: (a, b) => (b.quantity || 0) - (a.quantity || 0) };
+    return list.slice().sort(by[ex.sort] || by.soonest);
+  };
+  const exFilterText = () => {
+    const parts = [];
+    if (ex.q) parts.push(`search “${ex.q}”`);
+    if (ex.urgency) parts.push({ expired: 'already expired', critical: `within ${thr.criticalDays} days`, warning: `${thr.criticalDays + 1}–${thr.warningDays} days`, later: `later than ${thr.warningDays} days` }[ex.urgency]);
+    if (ex.bstatus) parts.push(`batch ${ex.bstatus}`);
+    if (ex.loc) parts.push(ex.loc === 'WAREHOUSE' ? 'warehouse' : 'retail');
+    if (ex.cat) parts.push(`category ${ex.cat}`);
+    return parts.join(' · ');
+  };
+  const exView = () => {
+    const d = exData || { expired: [], expiring: [] };
+    return { expired: exSort(d.expired.filter(exPass)), expiring: exSort(d.expiring.filter(exPass)), total: d.expired.length + d.expiring.length };
+  };
+
+  /** "x" inside the search bar: shows while there is a search or filter to clear; one tap resets everything. */
+  function attachSearchClear(input, opts) {
+    const host = input && input.closest('.input-group');
+    if (!host || input._clearX) return;
+    if (!document.getElementById('sx-clear-style')) {
+      const st = document.createElement('style'); st.id = 'sx-clear-style';
+      st.textContent = '.sx-clear{position:absolute;top:50%;transform:translateY(-50%);width:28px;height:28px;padding:0;border:0;border-radius:50%;background:var(--color-bg,#f1f3f5);color:var(--color-text-muted,#667085);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;font-size:18px;line-height:1;z-index:2}.sx-clear:hover{background:var(--color-border,#e4e7ec);color:var(--color-text,#101828)}.sx-clear[hidden]{display:none}';
+      document.head.appendChild(st);
+    }
+    const btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'sx-clear'; btn.hidden = true;
+    btn.title = 'Clear search and filters'; btn.setAttribute('aria-label', 'Clear search and filters'); btn.innerHTML = '&times;';
+    host.appendChild(btn);
+    const sync = () => {
+      const on = !!input.value || !!(opts.active && opts.active());
+      btn.hidden = !on;
+      const hasCam = !!host.querySelector('.bg-search-scan');
+      btn.style.right = hasCam ? '44px' : '8px';
+      input.style.paddingRight = on ? (hasCam ? '78px' : '40px') : '';
+    };
+    input._clearX = btn; input._syncClear = sync;
+    input.addEventListener('input', sync);
+    btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); input.value = ''; if (opts.onClear) opts.onClear(); sync(); input.focus(); });
+    setTimeout(sync, 0); // after the camera icon is attached
+  }
+
   async function renderExpiry(root) {
-    root.innerHTML = `<div class="card"><div class="toolbar"><label class="text-sm">Show items expiring within <select class="select" id="exp-days" style="display:inline-block;width:auto">${[7, 14, 30, 60, 90].map((d) => `<option value="${d}" ${d === days ? 'selected' : ''}>${d} days</option>`).join('')}</select></label>${printBtns()}</div><div class="card-body" id="exp-body">Loading…</div></div>`;
+    const sel = (id, label, opts, cur) => `<select class="select" id="${id}" aria-label="${K.esc(label)}" style="max-width:190px"><option value="">${K.esc(label)}</option>${opts.map(([v, l]) => `<option value="${K.esc(v)}" ${String(v) === String(cur) ? 'selected' : ''}>${K.esc(l)}</option>`).join('')}</select>`;
+    root.innerHTML = `<div class="card">
+      <div class="toolbar" style="gap:var(--space-2);flex-wrap:wrap">
+        <div class="toolbar-search input-group">
+          <span class="input-group-icon">${window.Icons.get('search')}</span>
+          <input class="input" id="exp-search" type="text" autocomplete="off" placeholder="Scan a barcode or search product, SKU or batch number" value="${K.esc(ex.q)}" />
+        </div>
+        <select class="select" id="exp-days" aria-label="Expiring within" style="max-width:150px">${[7, 14, 30, 60, 90].map((d) => `<option value="${d}" ${d === days ? 'selected' : ''}>Next ${d} days</option>`).join('')}</select>
+        ${sel('exp-urgency', 'All urgency', [['expired', 'Already expired'], ['critical', `Red: ${thr.criticalDays} days or less`], ['warning', `Orange: up to ${thr.warningDays} days`], ['later', `Later than ${thr.warningDays} days`]], ex.urgency)}
+        <span id="exp-dyn" style="display:contents"></span>
+        <select class="select" id="exp-sort" aria-label="Sort by" style="max-width:190px">${[['soonest', 'Soonest expiry first'], ['latest', 'Latest expiry first'], ['name', 'Product A to Z'], ['qty', 'Most quantity first']].map(([v, l]) => `<option value="${v}" ${v === ex.sort ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <button class="btn btn-ghost btn-sm" id="exp-reset" type="button" hidden>Clear filters</button>
+        ${printBtns()}
+      </div>
+      <div class="card-body"><div class="text-sm text-secondary" id="exp-count" style="margin-bottom:var(--space-3)"></div><div id="exp-body">Loading…</div></div></div>`;
+
+    const input = root.querySelector('#exp-search');
+    const apply = () => { syncUi(); paint(); lookupCode(); };
+
+    /** Fills the filters that depend on the loaded data (batch status, location, category) and shows / hides "Clear filters". */
+    function syncUi() {
+      const d = exData || { expired: [], expiring: [] };
+      const all = [...d.expired, ...d.expiring];
+      const statuses = [...new Set(all.map((b) => b.status).filter(Boolean))];
+      const cats = [...new Set(all.map(catOf).filter(Boolean))].sort();
+      const dyn = root.querySelector('#exp-dyn');
+      const mk = (id, label, opts, cur) => (opts.length > 1 || cur ? sel(id, label, opts, cur) : '');
+      const html = mk('exp-bstatus', 'All batch statuses', statuses.map((s) => [s, s.replace(/_/g, ' ')]), ex.bstatus)
+        + (wh() ? sel('exp-loc', 'Retail + warehouse', [['RETAIL', 'Retail only'], ['WAREHOUSE', 'Warehouse only']], ex.loc) : '')
+        + mk('exp-cat', 'All categories', cats.map((c) => [c, c]), ex.cat);
+      if (dyn.dataset.sig !== html) { dyn.innerHTML = html; dyn.dataset.sig = html; }
+      root.querySelector('#exp-reset').hidden = !exFiltersOn();
+      if (input._syncClear) input._syncClear();
+    }
+
+    /** A scanned / typed code that matches no product text: ask the server which product owns that barcode (also pack barcodes). */
+    async function lookupCode() {
+      const q = ex.q.trim();
+      if (!q || !looksLikeCode(q) || codeCache.has(q)) return;
+      const cur = exView();
+      if (cur.expired.length + cur.expiring.length) return;           // the text already matched something
+      const my = ++codeSeq;
+      let id = '';
+      try { const { data } = await window.Api.get(`/products/barcode/${encodeURIComponent(q)}`); const p = (data && (data.product || data)) || {}; id = String(p._id || p.productId || ''); } catch { id = ''; }
+      codeCache.set(q, id);
+      if (my === codeSeq && q === ex.q.trim()) paint();
+    }
+
+    function paint() {
+      const body = root.querySelector('#exp-body');
+      if (!exData) return;
+      const v = exView(); const shown = v.expired.length + v.expiring.length; const on = exFiltersOn();
+      root.querySelector('#exp-count').innerHTML = on ? `Showing <strong>${shown}</strong> of ${v.total} batch${v.total === 1 ? '' : 'es'}${exFilterText() ? ` &middot; ${K.esc(exFilterText())}` : ''}` : `${v.total} batch${v.total === 1 ? '' : 'es'} expired or expiring in the next ${days} days`;
+      const table = (rows, emptyMsg) => rows.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Product</th><th>Batch</th>${wh() ? '<th>Where</th>' : ''}<th style="text-align:right">Qty</th><th>Expiry</th><th></th><th></th></tr></thead><tbody>${rows.map((b) => `<tr data-id="${b._id}"><td>${name(b)}</td><td>${K.esc(b.batchNumber)}</td>${wh() ? `<td>${loc(b)}</td>` : ''}<td style="text-align:right">${b.quantity}</td><td>${expDate(b.expiryDate)}</td><td>${dueBadge(b.expiryDate)}</td><td style="text-align:right">${K.can('batches.manage') ? K.btn('dispose', 'Write off') : ''}</td></tr>`).join('')}</tbody></table></div>` : `<p class="text-muted">${emptyMsg}</p>`;
+      if (on && !shown && v.total) {
+        body.innerHTML = `<div style="text-align:center;padding:var(--space-6) var(--space-3)"><p class="text-muted" style="margin-bottom:var(--space-3)">No batch matches ${K.esc(exFilterText() || 'these filters')}.</p><button class="btn btn-secondary btn-sm" id="exp-reset2" type="button">Clear search and filters</button></div>`;
+        body.querySelector('#exp-reset2').addEventListener('click', resetAll);
+        return;
+      }
+      const cv = (c) => (on ? '' : ` · cost value ${K.money((c || 0) / 100)}`);
+      body.innerHTML = `
+        <div class="mk-section">Already expired (${v.expired.length})${cv(exData.expiredCostValue)}</div>${table(v.expired, 'Nothing expired is still in stock.')}
+        <div class="mk-section">Expiring in ${days} days (${v.expiring.length})${cv(exData.expiringCostValue)}</div>${table(v.expiring, `Nothing expires in the next ${days} days. Stock received without an expiry date is listed under “No expiry recorded”.`)}`;
+      const all = [...exData.expired, ...exData.expiring];
+      body.querySelectorAll('[data-act="dispose"]').forEach((b) => b.addEventListener('click', () => act('dispose', all.find((x) => x._id === b.closest('tr').dataset.id), () => { load(); loadBanner(); })));
+    }
+
+    function resetAll() {
+      ex.q = ''; ex.urgency = ''; ex.bstatus = ''; ex.loc = ''; ex.cat = '';
+      input.value = '';
+      ['#exp-urgency', '#exp-bstatus', '#exp-loc', '#exp-cat'].forEach((q) => { const e = root.querySelector(q); if (e) e.value = ''; });
+      apply(); input.focus();
+    }
+
+    async function load() {
+      const body = root.querySelector('#exp-body');
+      const branchId = K.branchId();
+      if (!branchId) { body.innerHTML = '<p class="text-muted">Select a branch first.</p>'; return; }
+      try {
+        const { data } = await window.Api.get('/batches/expiring', { branchId, days });
+        exData = data; lastExpiry = data;
+        syncUi(); paint(); lookupCode();
+      } catch (err) { body.innerHTML = K.esc(err.message); }
+    }
+
+    // ---- search bar: type, scan with a scanner gun, or tap the camera inside the box ----
+    const setQuery = (code) => { input.value = code; ex.q = code.trim(); apply(); };
+    const onCode = (code) => { setQuery(code); input.select(); };
+    if (stopScan) { stopScan(); stopScan = null; }
+    if (window.BarcodeScanner) {
+      stopScan = window.BarcodeScanner.listenHardwareScanner((code) => { if (view !== 'expiry' || document.querySelector('.modal-backdrop') || !document.body.contains(input)) return; onCode(code); }, { minLength: 4 });
+    }
+    if (window.BarcodeGuard) window.BarcodeGuard.attachSearchScan(input, { title: 'Scan product barcode', hint: 'Point the camera at the product barcode to find its batches', onCode });
+    attachSearchClear(input, { active: exFiltersOn, onClear: resetAll });
+    input.addEventListener('input', window.UI.debounce(() => { ex.q = input.value.trim(); apply(); }, 180));
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); ex.q = input.value.trim(); apply(); } });
+
+    // ---- filters ----
+    root.addEventListener('change', (e) => {
+      const id = e.target.id;
+      if (id === 'exp-days') { days = Number(e.target.value); load(); return; }
+      const key = { 'exp-urgency': 'urgency', 'exp-bstatus': 'bstatus', 'exp-loc': 'loc', 'exp-cat': 'cat', 'exp-sort': 'sort' }[id];
+      if (!key) return;
+      ex[key] = e.target.value; apply();
+    });
+    root.querySelector('#exp-reset').addEventListener('click', resetAll);
+
+    // Print / Save as PDF: what is on screen (search + filters applied)
     bindPrint(root, () => {
-      const d = lastExpiry || { expired: [], expiring: [] };
-      const head = [{ t: 'Product' }, { t: 'Batch' }, { t: 'Qty', r: 1 }, { t: 'Expiry' }, { t: 'Status' }];
-      const row = (b) => [b.productId?.name || '-', b.batchNumber || '', String(b.quantity), expDate(b.expiryDate), plainDue(b.expiryDate)];
-      return { title: 'Expiry watch', subtitle: `${stamp()} · expiring within ${days} days`, sections: [
-        { heading: `Already expired (${d.expired.length}) · cost value ${K.money((d.expiredCostValue || 0) / 100)}`, head, rows: d.expired.map(row), empty: 'Nothing expired is still in stock.' },
-        { heading: `Expiring in ${days} days (${d.expiring.length}) · cost value ${K.money((d.expiringCostValue || 0) / 100)}`, head, rows: d.expiring.map(row), empty: `Nothing expires in the next ${days} days.` },
+      const v = exView();
+      const head = [{ t: 'Product' }, { t: 'Batch' }, ...(wh() ? [{ t: 'Where' }] : []), { t: 'Qty', r: 1 }, { t: 'Expiry' }, { t: 'Status' }];
+      const row = (b) => [b.productId?.name || '-', b.batchNumber || '', ...(wh() ? [b.location === 'WAREHOUSE' ? 'Warehouse' : 'Retail'] : []), String(b.quantity), expDate(b.expiryDate), plainDue(b.expiryDate)];
+      const on = exFiltersOn(); const d = exData || {};
+      return { title: 'Expiry watch', subtitle: `${stamp()} · expiring within ${days} days${on ? ` · filtered: ${exFilterText()}` : ''}`, sections: [
+        { heading: `Already expired (${v.expired.length})${on ? '' : ` · cost value ${K.money((d.expiredCostValue || 0) / 100)}`}`, head, rows: v.expired.map(row), empty: on ? 'Nothing expired matches the filters.' : 'Nothing expired is still in stock.' },
+        { heading: `Expiring in ${days} days (${v.expiring.length})${on ? '' : ` · cost value ${K.money((d.expiringCostValue || 0) / 100)}`}`, head, rows: v.expiring.map(row), empty: on ? 'Nothing expiring matches the filters.' : `Nothing expires in the next ${days} days.` },
       ] };
     });
-    document.getElementById('exp-days').addEventListener('change', (e) => { days = Number(e.target.value); renderExpiry(root); });
-    const branchId = K.branchId();
-    if (!branchId) { document.getElementById('exp-body').innerHTML = '<p class="text-muted">Select a branch first.</p>'; return; }
-    try {
-      const { data } = await window.Api.get('/batches/expiring', { branchId, days });
-      lastExpiry = data;
-      const table = (rows, emptyMsg) => rows.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Product</th><th>Batch</th><th style="text-align:right">Qty</th><th>Expiry</th><th></th><th></th></tr></thead><tbody>${rows.map((b) => `<tr data-id="${b._id}"><td>${name(b)}</td><td>${K.esc(b.batchNumber)}</td><td style="text-align:right">${b.quantity}</td><td>${expDate(b.expiryDate)}</td><td>${dueBadge(b.expiryDate)}</td><td style="text-align:right">${K.can('batches.manage') ? K.btn('dispose', 'Write off') : ''}</td></tr>`).join('')}</tbody></table></div>` : `<p class="text-muted">${emptyMsg}</p>`;
-      document.getElementById('exp-body').innerHTML = `
-        <div class="mk-section">Already expired (${data.expired.length}) · cost value ${K.money((data.expiredCostValue || 0) / 100)}</div>${table(data.expired, 'Nothing expired is still in stock.')}
-        <div class="mk-section">Expiring in ${days} days (${data.expiring.length}) · cost value ${K.money((data.expiringCostValue || 0) / 100)}</div>${table(data.expiring, `Nothing expires in the next ${days} days. Stock received without an expiry date is listed under “No expiry recorded”.`)}`;
-      const all = [...data.expired, ...data.expiring];
-      document.querySelectorAll('#exp-body [data-act="dispose"]').forEach((b) => b.addEventListener('click', () => act('dispose', all.find((x) => x._id === b.closest('tr').dataset.id), () => { renderExpiry(root); loadBanner(); })));
-    } catch (err) { document.getElementById('exp-body').innerHTML = K.esc(err.message); }
+
+    syncUi();
+    if (exData) paint();
+    await load();
   }
 
   /** Stock already on the shelf that has no batch / expiry date: lets the shop add it so it shows up in the expiry watch. */

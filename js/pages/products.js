@@ -1308,7 +1308,9 @@
                   <input class="input" id="p-pk-barcode" value="${pk ? esc(pk.barcode || '') : ''}" placeholder="Scan, type or Generate" autocomplete="off" />
                   ${scanButtonHtml('p-pk-scan-btn')}
                   ${generateButtonHtml('p-pk-gen-btn')}
+                  <button type="button" class="btn btn-secondary" id="p-pk-same-btn" title="Copy the product barcode into this box">Same as product</button>
                 </div>
+                <span class="field-hint">Stays empty unless you fill it. It is never copied from the product barcode by itself - tap "Same as product" if you want that.</span>
               </div>
               <div class="field" style="margin-bottom:var(--space-2)">
                 <label>Extra ways to sell <span class="text-muted">(optional: tap \u00BC, \u00BD or \u00BE of a pack, or add your own like 3 pieces for KES 5)</span></label>
@@ -1410,10 +1412,18 @@
       sum.innerHTML = lines.length ? lines.join('<br/>') : 'Enter the pack cost and your prices to see the profit of every size.';
     };
 
-    // Switching it on for an existing product: what was saved as cost / price / barcode belonged to the whole pack.
-    const autofill = () => {
+    // The pack barcode is NEVER filled from the product barcode automatically (it used to be, which made the product and its
+    // pack share one code and the server then clashed with itself). The user copies it on purpose with "Same as product".
+    const sameBtn = $q('#p-pk-same-btn');
+    if (sameBtn) sameBtn.addEventListener('click', () => {
       const bc = $q('#p-barcode'); const pb = $q('#p-pk-barcode');
-      if (pb && !pb.value.trim() && bc && bc.value.trim()) pb.value = bc.value.trim();
+      const code = bc ? bc.value.trim() : '';
+      if (!code) { window.UI.toast.info('Type, scan or generate the product barcode first'); if (bc) bc.focus(); return; }
+      pb.value = code; pb.dispatchEvent(new Event('input', { bubbles: true })); pb.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    // Switching it on for an existing product: what was saved as cost / price belonged to the whole pack.
+    const autofill = () => {
       if (!own) {
         const c = Number(costEl && costEl.value) || 0; const pr = priceEl ? Number(priceEl.value) || 0 : 0;
         if (!$q('#p-pk-cost').value && c > 0) $q('#p-pk-cost').value = c;
@@ -1421,7 +1431,6 @@
       } else if (!upEl.value && priceEl && Number(priceEl.value) > 0) upEl.value = priceEl.value;
     };
     on.addEventListener('change', () => { if (on.checked) autofill(); refresh(); syncPrice(); if (on.checked) { (packName() ? facEl : nameEl).focus(); } });
-    $q('#p-barcode') && $q('#p-barcode').addEventListener('change', () => { const pb = $q('#p-pk-barcode'); if (on.checked && pb && !pb.value.trim()) pb.value = $q('#p-barcode').value.trim(); });
     ['#p-pk-name', '#p-pk-factor', '#p-pk-cost', '#p-pk-price'].forEach((q) => $q(q).addEventListener('input', refresh));
     upEl.addEventListener('input', () => { syncPrice(); refresh(); });
     if (unitEl) unitEl.addEventListener('change', refresh);
@@ -2127,7 +2136,16 @@
           }
         }
         if (isEdit) {
-          await window.Api.put(`/products/${product._id}`, payload);
+          try {
+            await window.Api.put(`/products/${product._id}`, payload);
+          } catch (err) {
+            // Older products can carry the SAME code on the product and on its pack. The server refuses that on every edit
+            // ("this barcode belongs to the product"), so the pack is saved without its copy instead of blocking the edit.
+            if (isBarcodeConflict(err) && dropClashingUnitBarcodes(payload)) {
+              await window.Api.put(`/products/${product._id}`, payload);
+              window.UI.toast.info('The pack had the same barcode as the product, so it was saved without one. Add a different pack barcode if you need one.');
+            } else throw err;
+          }
           window.UI.toast.success('Product updated');
         } else {
           const created = await createProductWithRetry(payload, generated);
@@ -2189,12 +2207,26 @@
     }
   }
 
+  const isBarcodeConflict = (err) => /barcode/i.test((err && err.message) || '') && /(exist|duplicate|already|taken|unique|used|belong)/i.test((err && err.message) || '');
+
+  /** Removes the barcode from every unit (pack, dozen...) that carries the product's own barcode. True when something was removed. */
+  function dropClashingUnitBarcodes(payload) {
+    const own = String(payload.barcode || '').trim();
+    if (!own || !Array.isArray(payload.units)) return false;
+    let changed = false;
+    payload.units.forEach((u) => { if (u && u.barcode && String(u.barcode).trim() === own) { delete u.barcode; changed = true; } });
+    return changed;
+  }
+
   /** Create a product; if a generated barcode was taken meanwhile (another till, an archived product), make a new one and retry. */
   async function createProductWithRetry(payload, generated) {
+    let unitClashFixed = false;
     for (let attempt = 0; ; attempt++) {
       try { return await window.Api.post('/products', payload); }
       catch (err) {
         if (err && err.code === 'BARCODE_RETRY' && attempt < 4) continue; // the server just freed a deleted product's barcode: save again
+        // the pack was given the product's own barcode (by hand) and the server refused it: the product keeps its barcode, the pack goes without
+        if (!unitClashFixed && isBarcodeConflict(err) && dropClashingUnitBarcodes(payload)) { unitClashFixed = true; window.UI.toast.info('The pack had the same barcode as the product, so it was saved without one.'); continue; }
         const taken = /barcode/i.test((err && err.message) || '') && /(exist|duplicate|already|taken|unique|used)/i.test((err && err.message) || '');
         const anyGenerated = generated && (generated.main || generated.variants.size);
         if (!taken || attempt >= 5 || !anyGenerated) throw err;
