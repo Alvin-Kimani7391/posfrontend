@@ -2355,10 +2355,10 @@
   function packetUnitForCode(product, code) {
     if (!product || !code) return null;
     const t = String(code).trim().toLowerCase();
-    if (String(product.barcode || '').trim().toLowerCase() !== t) return null;
-    const pu = retailUnitsOf(product).find((u) => u.code === 'PKT' && Number(u.factor) > 1);
-    if (!pu) return null;
-    return !pu.barcode || String(pu.barcode).trim().toLowerCase() === t ? pu : null;
+    // SINGLE UNIT FIRST: the product's own barcode always sells ONE single unit. It used to turn into the wholesale
+    // pack when the pack had no code of its own, which put 24 pieces in the cart at a single piece's price.
+    // A pack is only sold when the PACK's own barcode is scanned (handled by localBarcode / the server lookup) or the cashier picks it.
+    return null;
   }
 
   const pktAddMore = new Set(); // packet barcodes where the cashier chose "add another whole packet"

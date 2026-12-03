@@ -11,7 +11,9 @@
  *           sales when the internet is back, stock first, then the sale that needed it.
  *
  *   StockFix.open({ product, needed, available, offline }) -> Promise<{ action: 'received'|'adjusted'|'cancel', quantity? }>
- *   quantities are in the product's base unit (stock is always kept in the base unit).
+ *   quantities returned are in the product's base unit (stock is always kept in the base unit).
+ *   PACK / SINGLE: when the product is sold as a single unit AND as a wholesale pack (carton, bale, packet), a
+ *   "Received as" picker (same as Inventory > Receive / Adjust stock) appears. SINGLE UNIT is always the default.
  */
 (function (window) {
   'use strict';
@@ -118,6 +120,7 @@
     let mode = 'count'; // adjust: count | add | remove
     let removeType = 'ADJUSTMENT_OUT';
     let busy = false;
+    let uk = null; // unit picker (Single / pack) - same kit as Inventory receive & adjust
 
     const ov = document.createElement('div');
     ov.className = 'sf-ov';
@@ -195,9 +198,10 @@
     function delta() { // signed change to stock from what is typed
       const q = Number(qtyEl() && qtyEl().value);
       if (!(q >= 0) || qtyEl().value === '') return NaN;
-      if (tab === 'receive') return q;
-      if (mode === 'count') return r3(q - avail);
-      return mode === 'add' ? q : -q;
+      if (mode === 'count' && tab !== 'receive') return r3(q - avail); // counted on the shelf: always single units
+      const b = uk ? uk.base(q) : q; // typed in packs -> single units
+      if (tab === 'receive') return b;
+      return mode === 'add' ? b : -b;
     }
     function refreshAfter() {
       const box = $('#sf-after'); if (!box) return;
@@ -212,9 +216,24 @@
     }
     function label() { goBtn.querySelector('span').textContent = tab === 'receive' ? (manual ? 'Receive stock' : 'Receive & continue sale') : tab === 'adjust' ? (manual ? 'Save adjustment' : 'Save adjustment & continue') : 'Close'; }
 
+    /** Detects products sold as single unit AND wholesale pack and shows the "Received as" picker. Single unit is the default. */
+    function attachUnits() {
+      uk = null;
+      const q = qtyEl();
+      if (!q || serial || !window.UnitKit || !window.UnitKit.attachQtyUnit) return;
+      if (tab === 'adjust' && mode === 'count') return; // a shelf count is always in single units
+      try {
+        uk = window.UnitKit.attachQtyUnit({ qtyInput: q, costInput: tab === 'receive' ? $('#sf-cost') : null, mode: tab === 'receive' ? 'receive' : 'adjust', onChange: () => refreshAfter() });
+        uk.setProduct(product);
+        const sel = main.querySelector('[data-uk-unit]');
+        if (sel) { sel.value = ''; sel.dispatchEvent(new Event('change')); } // SINGLE UNIT FIRST, whatever the kit's default
+      } catch { uk = null; }
+    }
+
     function paint() {
       if (serial || tab === 'none') { main.innerHTML = serial ? serialHtml() : lockedHtml(); goBtn.style.display = 'none'; return; }
       main.innerHTML = tabsHtml() + (tab === 'receive' ? receiveHtml() : adjustHtml());
+      attachUnits();
       label(); refreshAfter();
       main.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => { if (b.disabled || tab === b.dataset.tab) return; tab = b.dataset.tab; paint(); }));
       main.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => { mode = b.dataset.mode; paint(); }));
@@ -245,18 +264,20 @@
         let action;
         if (tab === 'receive') {
           if (!(d > 0)) { busy = false; goBtn.disabled = false; label(); return bad(qEl, 'Quantity received must be more than zero'); }
+          if (uk && !uk.validBase(d)) { busy = false; goBtn.disabled = false; label(); return bad(qEl, 'That makes a part of a single unit. Enter a whole number.'); }
           const exp = $('#sf-exp').value; const batch = $('#sf-batch').value.trim(); const cost = Number($('#sf-cost').value); const reason = $('#sf-reason').value.trim();
           if (trackExp && !exp) { busy = false; goBtn.disabled = false; label(); return bad($('#sf-exp'), 'Enter the expiry date for this stock'); }
           if (trackBatch && businessBatch && !batch && !exp) { busy = false; goBtn.disabled = false; label(); return bad($('#sf-batch'), 'Enter the batch number'); }
           if (offline) {
-            await window.Offline.stock.receive({ productId: product._id, variantId: variant ? variant._id : undefined, quantity: d, costPriceCents: cost > 0 ? Math.round(cost * 100) : undefined, batchNumber: batch || undefined, expiryDate: exp || undefined, reason: reason || undefined });
+            await window.Offline.stock.receive({ productId: product._id, variantId: variant ? variant._id : undefined, quantity: d, costPriceCents: cost > 0 ? Math.round((cost / ((uk && uk.factor()) || 1)) * 100) : undefined, batchNumber: batch || undefined, expiryDate: exp || undefined, reason: reason || undefined });
           } else {
-            await window.Api.post('/inventory/receive', { branchId, productId: product._id, variantId: variant ? variant._id : undefined, quantity: d, costPrice: cost > 0 ? cost : undefined, batchNumber: batch || undefined, expiryDate: exp || undefined, reason: reason || 'Received at till' });
+            await window.Api.post('/inventory/receive', { branchId, productId: product._id, variantId: variant ? variant._id : undefined, quantity: uk && uk.unitId() ? uk.entered() : d, unitId: uk ? uk.unitId() : undefined, updateCost: uk && cost > 0 ? uk.updateCost() : undefined, costPrice: cost > 0 ? cost : undefined, batchNumber: batch || undefined, expiryDate: exp || undefined, reason: reason || 'Received at till' });
           }
           action = 'received';
         } else {
           const reasonEl = $('#sf-reason'); const reason = reasonEl.value.trim();
           if (d === 0) { busy = false; goBtn.disabled = false; label(); return bad(qEl, 'That is the same as the current stock. Enter a different count.'); }
+          if (uk && !uk.validBase(Math.abs(d))) { busy = false; goBtn.disabled = false; label(); return bad(qEl, 'That makes a part of a single unit. Enter a whole number.'); }
           if (avail + d < 0) { busy = false; goBtn.disabled = false; label(); return bad(qEl, 'You cannot remove more than the stock on hand'); }
           if (!reason) { busy = false; goBtn.disabled = false; label(); return bad(reasonEl, 'Give a reason for the adjustment'); }
           const adjustType = d > 0 ? 'ADJUSTMENT_IN' : (mode === 'remove' ? removeType : 'ADJUSTMENT_OUT');

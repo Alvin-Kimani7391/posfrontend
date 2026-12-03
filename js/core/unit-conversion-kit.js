@@ -666,11 +666,10 @@
       product = p || null;
       const us = activeUnits(product).slice().sort((a, b) => num(b.factor) - num(a.factor));
       const serial = !!(product && product.trackSerialNumber);
-      sel.innerHTML = us.map((u) => `<option value="${esc(u._id)}">${esc(plural(u.name, 2))} (1 ${esc(u.name)} = ${esc(fq(u.factor))} ${esc(baseName())})</option>`).join('')
-        + `<option value="">Single ${esc(plural(baseName(), 2))} (count them one by one)</option>`;
-      // Receiving: start on the wholesale pack (bale, packet, carton...) when the product has one, so "2 packs" is one tap.
-      if (mode === 'receive') { const pk = us.find((u) => u.code === 'PKT') || null; sel.value = pk ? String(pk._id) : ''; }
-      else sel.value = '';
+      // SINGLE UNIT FIRST (listed first and selected by default). A pack (bale, packet, carton...) is only used when the cashier picks it.
+      sel.innerHTML = `<option value="">Single ${esc(plural(baseName(), 2))} (count them one by one)</option>`
+        + us.map((u) => `<option value="${esc(u._id)}">${esc(plural(u.name, 2))} (1 ${esc(u.name)} = ${esc(fq(u.factor))} ${esc(baseName())})</option>`).join('');
+      sel.value = '';
       wrap.style.display = product && us.length && !serial ? '' : 'none';
       if (costWrap) costWrap.style.display = product && !serial ? '' : 'none';
       if (fractional()) { qtyInput.step = 'any'; qtyInput.min = '0.001'; qtyInput.setAttribute('inputmode', 'decimal'); }
