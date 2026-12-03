@@ -4,6 +4,8 @@
  *   - Shifts tab    : every shift (open and closed) with who opened it, who closed it, the
  *                     money figures, the over/short result, and a detail window showing the
  *                     closing count by denomination plus every cash sale in the shift.
+ *   - Overage tab   : day / week / month ledger of over & short, cash left in the box, and the
+ *                     purchases + expenses paid out of the drawer, with quick date filters.
  *   - Shortages tab : every shift that closed SHORT is tracked against the cashier until it is
  *                     repaid. Per-cashier running totals, and managers/owners can record
  *                     (part-)payments to clear the loss.
@@ -18,7 +20,8 @@
 
   const state = {
     tab: 'shifts',
-    shifts: { page: 1, limit: 15, status: '', from: '', to: '', scope: 'branch' },
+    shifts: { page: 1, limit: 15, status: '', preset: 'all', from: '', to: '', scope: 'branch' },
+    overage: { preset: '7d', from: '', to: '', scope: 'branch', registerId: '', cashierId: '', result: '', group: 'day', open: {} },
     shortages: { page: 1, limit: 15, status: 'UNSETTLED', from: '', to: '', scope: 'branch', cashierId: '', cashierName: '' },
   };
 
@@ -43,7 +46,7 @@
     state.tab = canViewShifts ? 'shifts' : 'registers';
     // Opened from the setup guide (?tab=registers): land on the tab the step is about.
     const wantedTab = new URLSearchParams(window.location.search).get('tab');
-    if (wantedTab === 'registers' || (wantedTab === 'shifts' && canViewShifts) || (wantedTab === 'shortages' && canViewShortages)) state.tab = wantedTab;
+    if (wantedTab === 'registers' || ((wantedTab === 'shifts' || wantedTab === 'overage') && canViewShifts) || (wantedTab === 'shortages' && canViewShortages)) state.tab = wantedTab;
 
     contentEl.innerHTML = `
       <div class="page-header">
@@ -54,6 +57,7 @@
       </div>
       <div class="tabs" id="cr-tabs" style="margin-bottom:var(--space-4)">
         ${canViewShifts ? '<button class="tab-btn" data-tab="shifts">Shifts</button>' : ''}
+        ${canViewShifts ? '<button class="tab-btn" data-tab="overage">Overage &amp; cash box</button>' : ''}
         ${canViewShortages ? '<button class="tab-btn" data-tab="shortages">Cashier shortages</button>' : ''}
         <button class="tab-btn" data-tab="registers">Registers</button>
       </div>
@@ -61,13 +65,14 @@
     `;
 
     contentEl.querySelectorAll('.tab-btn').forEach((b) => b.addEventListener('click', () => { state.tab = b.dataset.tab; show(); }));
-    window.AppShell.onBranchChange(() => { state.shifts.page = 1; state.shortages.page = 1; show(); });
+    window.AppShell.onBranchChange(() => { state.shifts.page = 1; state.shortages.page = 1; ovCache = null; show(); });
     show();
   }
 
   function show() {
     contentEl.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
     if (state.tab === 'shifts') renderShifts();
+    else if (state.tab === 'overage') renderOverage();
     else if (state.tab === 'shortages') renderShortages();
     else renderRegisters();
   }
@@ -90,11 +95,10 @@
               <option value="OPEN" ${f.status === 'OPEN' ? 'selected' : ''}>Open</option>
               <option value="CLOSED" ${f.status === 'CLOSED' ? 'selected' : ''}>Closed</option>
             </select>
-            <input class="input" id="sf-from" type="date" value="${esc(f.from)}" style="max-width:160px" title="Opened from" />
-            <input class="input" id="sf-to" type="date" value="${esc(f.to)}" style="max-width:160px" title="Opened until" />
           </div>
           <button class="btn btn-secondary btn-sm" id="sf-refresh">Refresh</button>
         </div>
+        <div style="padding:0 var(--space-6) var(--space-3)">${window.CashFlow.filterBarHtml('sf-range', f)}</div>
         <div class="table-wrap">
           <table class="table" style="min-width:1100px">
             <thead>
@@ -114,8 +118,7 @@
     const reset = () => { state.shifts.page = 1; fetchShifts(); };
     $('sf-scope').addEventListener('change', (e) => { f.scope = e.target.value; reset(); });
     $('sf-status').addEventListener('change', (e) => { f.status = e.target.value; reset(); });
-    $('sf-from').addEventListener('change', (e) => { f.from = e.target.value; reset(); });
-    $('sf-to').addEventListener('change', (e) => { f.to = e.target.value; reset(); });
+    window.CashFlow.bindFilterBar($('cr-body'), 'sf-range', f, reset);
     $('sf-refresh').addEventListener('click', fetchShifts);
     fetchShifts();
   }
@@ -133,13 +136,14 @@
     tbody.innerHTML = window.UI.skeletonRows(11, 6);
 
     const f = state.shifts;
+    const range = window.CashFlow.rangeFor(f.preset, f.from, f.to);
     const query = {
       page: f.page,
       limit: f.limit,
       status: f.status || undefined,
       branchId: f.scope === 'branch' ? window.AppShell.getActiveBranchId() : undefined,
-      from: f.from ? new Date(`${f.from}T00:00:00`).toISOString() : undefined,
-      to: f.to ? new Date(`${f.to}T23:59:59.999`).toISOString() : undefined,
+      from: range.from ? range.from.toISOString() : undefined,
+      to: range.to ? range.to.toISOString() : undefined,
     };
 
     try {
@@ -220,10 +224,323 @@
         ` : ''}
         <h4 style="margin-top:var(--space-4)">Cash sales in this shift (${cashSales.length})</h4>
         ${salesTable}
+        <div id="sd-payouts"><p class="text-xs text-muted" style="margin-top:var(--space-4)">Loading purchases and expenses paid from the drawer…</p></div>
       `,
       footerHtml: '<button class="btn btn-primary" data-action="close">Close</button>',
     });
     modal.querySelector('[data-action="close"]').addEventListener('click', window.UI.closeModal);
+
+    window.CashFlow.shiftPayoutsBlock(s)
+      .then((html) => { const box = modal.querySelector('#sd-payouts'); if (box) box.innerHTML = html || ''; })
+      .catch(() => { const box = modal.querySelector('#sd-payouts'); if (box) box.innerHTML = ''; });
+  }
+
+  /* ================================================================== *
+   * OVERAGE & CASH BOX TAB
+   * Day / week / month ledger of over & short, the cash left in the box after each close, and the
+   * purchases + expenses paid out of the drawer. Everything is worked out from the closed shifts of
+   * the chosen period, so every filter below re-slices the same numbers.
+   * ================================================================== */
+  const CF = () => window.CashFlow;
+  let ovCache = null; // { key, at, shifts, payouts }
+  let ovView = null;  // last computed view, so expanding a row does not re-fetch
+
+  const signed = (n) => `${n > 0 ? '+' : n < 0 ? '-' : ''}${fm(Math.abs(n))}`;
+  const toneClass = (n) => (n > 0 ? 'cf-over' : n < 0 ? 'cf-short' : '');
+
+  function renderOverage() {
+    const f = state.overage;
+    $('cr-body').innerHTML = `
+      <div class="card" style="margin-bottom:var(--space-4)">
+        <div class="toolbar"><strong>At a glance</strong><span class="text-xs text-muted">Tap a card to filter the ledger below to that period</span></div>
+        <div id="ov-glance" style="padding:0 var(--space-6) var(--space-5)"><div class="skeleton" style="height:70px"></div></div>
+      </div>
+      <div class="card">
+        <div class="toolbar">
+          <div class="flex gap-2" style="flex-wrap:wrap;align-items:center">
+            <select class="select" id="ov-scope" style="max-width:150px">
+              <option value="branch" ${f.scope === 'branch' ? 'selected' : ''}>This branch</option>
+              <option value="all" ${f.scope === 'all' ? 'selected' : ''}>All branches</option>
+            </select>
+            <select class="select" id="ov-register" style="max-width:160px"><option value="">All registers</option></select>
+            <select class="select" id="ov-cashier" style="max-width:160px"><option value="">All cashiers</option></select>
+            <select class="select" id="ov-result" style="max-width:150px">
+              <option value="">Over &amp; short</option>
+              <option value="over" ${f.result === 'over' ? 'selected' : ''}>Only overages</option>
+              <option value="short" ${f.result === 'short' ? 'selected' : ''}>Only shortages</option>
+              <option value="balanced" ${f.result === 'balanced' ? 'selected' : ''}>Only balanced</option>
+            </select>
+            <select class="select" id="ov-group" style="max-width:130px" title="Group the ledger by">
+              <option value="day" ${f.group === 'day' ? 'selected' : ''}>By day</option>
+              <option value="week" ${f.group === 'week' ? 'selected' : ''}>By week</option>
+              <option value="month" ${f.group === 'month' ? 'selected' : ''}>By month</option>
+            </select>
+          </div>
+          <div class="flex gap-2">
+            <button class="btn btn-secondary btn-sm" id="ov-export">Export CSV</button>
+            <button class="btn btn-secondary btn-sm" id="ov-refresh">Refresh</button>
+          </div>
+        </div>
+        <div style="padding:0 var(--space-6) var(--space-3)">${CF().filterBarHtml('ov-range', f)}</div>
+        <div id="ov-tiles" style="padding:0 var(--space-6) var(--space-4)"></div>
+        <div class="table-wrap">
+          <table class="table" style="min-width:1150px">
+            <thead><tr>
+              <th>${f.group === 'day' ? 'Day' : f.group === 'week' ? 'Week' : 'Month'}</th><th class="num">Shifts</th>
+              <th class="num">Float</th><th class="num" title="System expected cash minus cash paid out of the drawer">Expected*</th><th class="num">Counted</th>
+              <th class="num">Over</th><th class="num">Short</th><th class="num">Net</th>
+              <th class="num">Purchases paid</th><th class="num">Expenses paid</th><th class="num">Cash in box</th>
+            </tr></thead>
+            <tbody id="ov-tbody">${window.UI.skeletonRows(11, 5)}</tbody>
+          </table>
+        </div>
+        <p class="text-xs text-muted" style="padding:var(--space-3) var(--space-6) var(--space-4)">
+          <strong>Cash in box</strong> is what the cashier counted when the last shift of that period closed.
+          <strong>Purchases / expenses paid</strong> are the cash supplier payments and cash expenses the cashier recorded during their own shift.
+          <strong>*Expected</strong> is the system's expected cash minus those payouts, so over / short here is after payouts (the Shifts tab shows the system's raw figure).
+        </p>
+      </div>`;
+
+    const reload = (force) => loadOverage(!!force);
+    $('ov-scope').addEventListener('change', (e) => { f.scope = e.target.value; reload(); });
+    $('ov-register').addEventListener('change', (e) => { f.registerId = e.target.value; recompute(); });
+    $('ov-cashier').addEventListener('change', (e) => { f.cashierId = e.target.value; recompute(); });
+    $('ov-result').addEventListener('change', (e) => { f.result = e.target.value; recompute(); });
+    $('ov-group').addEventListener('change', (e) => { f.group = e.target.value; renderOverage(); });
+    $('ov-refresh').addEventListener('click', () => reload(true));
+    $('ov-export').addEventListener('click', exportOverage);
+    CF().bindFilterBar($('cr-body'), 'ov-range', f, () => recompute());
+    loadOverage(false);
+  }
+
+  /** Fetch the closed shifts + payouts for the chosen period (plus last month, for the "at a glance" cards). */
+  async function loadOverage(force) {
+    const f = state.overage;
+    const range = CF().rangeFor(f.preset, f.from, f.to);
+    const now = new Date();
+    const lastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const from = range.from ? new Date(Math.min(range.from.getTime(), lastMonth.getTime())) : null;
+    const to = range.to ? new Date(Math.max(range.to.getTime(), now.getTime())) : null;
+    const branchId = f.scope === 'branch' ? window.AppShell.getActiveBranchId() : undefined;
+    const key = [branchId || 'all', from ? from.getTime() : 0, to ? CF().dayKey(to) : 0].join('|');
+
+    if (!force && ovCache && ovCache.key === key && Date.now() - ovCache.at < 60000) { recompute(); return; }
+
+    const body = $('ov-tbody');
+    if (body) body.innerHTML = window.UI.skeletonRows(11, 5);
+    try {
+      const shifts = await CF().allPages('/shifts', {
+        status: 'CLOSED', branchId,
+        from: from ? CF().addDays(from, -1).toISOString() : undefined, // shifts are filtered on when they OPENED; a shift can close the next day
+        to: to ? to.toISOString() : undefined,
+      }, 20);
+      const payouts = await CF().loadPayouts({ from: from ? CF().addDays(from, -1) : null, to, branchId });
+      ovCache = { key, at: Date.now(), shifts, payouts };
+      recompute();
+    } catch (err) {
+      const b = $('ov-tbody');
+      if (b) b.innerHTML = `<tr><td colspan="11">${window.UI.emptyStateHtml({ icon: 'alert', title: 'Could not load the cash ledger', message: err.message })}</td></tr>`;
+      const g = $('ov-glance'); if (g) g.innerHTML = '';
+    }
+  }
+
+  const closedTime = (s) => new Date(s.closedAt || s.openedAt).getTime();
+
+  function bucketKey(date, group) {
+    if (group === 'month') return CF().monthKey(date);
+    if (group === 'week') return CF().dayKey(CF().startOfWeek(date));
+    return CF().dayKey(date);
+  }
+  function bucketLabel(key, group) {
+    if (group === 'month') { const [y, m] = key.split('-'); return new Date(Number(y), Number(m) - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }); }
+    const d = new Date(`${key}T00:00:00`);
+    if (group === 'week') return `Week of ${window.UI.formatDate(d)}`;
+    return d.toLocaleDateString(undefined, { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
+  }
+
+  function summarise(shifts, payouts) {
+    const rows = shifts.map((s) => {
+      const p = CF().payoutsForShift(s, payouts);
+      const adj = CF().adjustedFigures(s, p.total); // expected cash minus what was paid out of the drawer
+      return { s, p, expected: adj.expected, diff: Math.round(adj.diff * 100) / 100 };
+    });
+    const t = { shifts: rows.length, float: 0, expected: 0, counted: 0, over: 0, short: 0, purchases: 0, expenses: 0 };
+    rows.forEach(({ s, diff, p, expected }) => {
+      t.float += Number(s.openingCash) || 0; t.expected += expected; t.counted += Number(s.actualCash) || 0;
+      if (diff > 0) t.over += diff; else if (diff < 0) t.short += -diff;
+      t.purchases += p.purchasesTotal; t.expenses += p.expensesTotal;
+    });
+    t.net = t.over - t.short;
+    // cash in box = last count of each register inside the period
+    const lastByReg = new Map();
+    rows.forEach(({ s }) => { const k = CF().idOf(s.registerId); const cur = lastByReg.get(k); if (!cur || closedTime(s) > closedTime(cur)) lastByReg.set(k, s); });
+    t.inBox = [...lastByReg.values()].reduce((a, s) => a + (Number(s.actualCash) || 0), 0);
+    return { rows, totals: t };
+  }
+
+  function recompute() {
+    if (!ovCache || !$('ov-tbody')) return;
+    const f = state.overage;
+    const { payouts } = ovCache;
+
+    // base set: everything that closed (scope already applied by the fetch)
+    const all = ovCache.shifts.filter((s) => s.closedAt);
+    fillSelects(all);
+
+    // glance cards use the same register / cashier filters but their own fixed periods
+    const base = all.filter((s) => (!f.registerId || CF().idOf(s.registerId) === f.registerId) && (!f.cashierId || CF().idOf(s.cashierId) === f.cashierId));
+    renderGlance(base, payouts);
+
+    const range = CF().rangeFor(f.preset, f.from, f.to);
+    const lo = range.from ? range.from.getTime() : -Infinity;
+    const hi = range.to ? range.to.getTime() : Infinity;
+    const shifts = base.filter((s) => {
+      const t = closedTime(s);
+      if (t < lo || t > hi) return false;
+      const d = Math.round(CF().adjustedFigures(s, CF().payoutsForShift(s, payouts).total).diff * 100) / 100;
+      if (f.result === 'over') return d > 0;
+      if (f.result === 'short') return d < 0;
+      if (f.result === 'balanced') return d === 0;
+      return true;
+    });
+
+    const buckets = new Map();
+    shifts.forEach((s) => {
+      const k = bucketKey(s.closedAt, f.group);
+      if (!buckets.has(k)) buckets.set(k, []);
+      buckets.get(k).push(s);
+    });
+    const groups = [...buckets.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1)).map(([key, list]) => {
+      const sm = summarise(list, payouts);
+      const last = list.reduce((a, s) => (!a || closedTime(s) > closedTime(a) ? s : a), null);
+      return { key, label: bucketLabel(key, f.group), list, ...sm, closing: last ? Number(last.actualCash) || 0 : 0 };
+    });
+    const total = summarise(shifts, payouts);
+    ovView = { groups, total, range };
+    renderTiles(total.totals, range);
+    renderLedger();
+  }
+
+  function fillSelects(shifts) {
+    const f = state.overage;
+    const regs = new Map(); const cashiers = new Map();
+    shifts.forEach((s) => {
+      regs.set(CF().idOf(s.registerId), nm(s.registerId) || 'Register');
+      cashiers.set(CF().idOf(s.cashierId), nm(s.cashierId) || 'Cashier');
+    });
+    const opts = (map, cur, all) => `<option value="">${all}</option>${[...map.entries()].sort((a, b) => a[1].localeCompare(b[1])).map(([id, n]) => `<option value="${esc(id)}" ${id === cur ? 'selected' : ''}>${esc(n)}</option>`).join('')}`;
+    const r = $('ov-register'); const c = $('ov-cashier');
+    if (r) r.innerHTML = opts(regs, f.registerId, 'All registers');
+    if (c) c.innerHTML = opts(cashiers, f.cashierId, 'All cashiers');
+  }
+
+  function renderGlance(base, payouts) {
+    const box = $('ov-glance');
+    if (!box) return;
+    const cards = [['today', 'Today'], ['yesterday', 'Yesterday'], ['week', 'This week'], ['month', 'This month'], ['lastmonth', 'Last month']].map(([k, label]) => {
+      const r = CF().rangeFor(k);
+      const list = base.filter((s) => closedTime(s) >= r.from.getTime() && closedTime(s) <= r.to.getTime());
+      const { totals: t } = summarise(list, payouts);
+      return `
+        <button type="button" data-glance="${k}">
+          <small>${label}</small>
+          <b class="${toneClass(t.net)}">${list.length ? (t.net === 0 ? 'Balanced' : `${t.net > 0 ? 'Over' : 'Short'} ${fm(Math.abs(t.net))}`) : '-'}</b>
+          <span>${list.length ? `${list.length} shift${list.length === 1 ? '' : 's'} · counted ${fm(t.counted)}` : 'No shifts closed'}</span>
+        </button>`;
+    }).join('');
+    box.innerHTML = `<div class="cf-glance">${cards}</div>`;
+    box.querySelectorAll('[data-glance]').forEach((b) => b.addEventListener('click', () => {
+      state.overage.preset = b.dataset.glance;
+      renderOverage();
+    }));
+  }
+
+  function renderTiles(t, range) {
+    const box = $('ov-tiles');
+    if (!box) return;
+    const tile = (label, value, color, hint) => `
+      <div class="stat-card"><div class="stat-label">${label}</div>
+      <div class="stat-value" ${color ? `style="color:${color}"` : ''}>${value}</div>
+      ${hint ? `<div class="text-xs text-muted">${hint}</div>` : ''}</div>`;
+    box.innerHTML = `
+      <div class="text-xs text-muted" style="margin-bottom:var(--space-2)">${esc(CF().rangeLabel(range))}</div>
+      <div class="cf-tiles">
+        ${tile('Shifts closed', t.shifts)}
+        ${tile('Total overage', fm(t.over), 'var(--color-success)')}
+        ${tile('Total shortage', fm(t.short), t.short > 0 ? 'var(--color-danger)' : '')}
+        ${tile('Net over / short', signed(t.net), t.net === 0 ? '' : t.net > 0 ? 'var(--color-success)' : 'var(--color-danger)')}
+        ${tile('Total counted', fm(t.counted), '', 'Sum of every closing count')}
+        ${tile('Cash in box now', fm(t.inBox), '', 'Last count of each register')}
+        ${tile('Purchases paid', fm(t.purchases), '', 'From the drawer')}
+        ${tile('Expenses paid', fm(t.expenses), '', 'From the drawer')}
+      </div>`;
+  }
+
+  function ledgerShiftRows(g) {
+    return g.rows.sort((a, b) => closedTime(b.s) - closedTime(a.s)).map(({ s, diff, p, expected }) => `
+      <tr class="cf-sub" data-shift="${s._id}">
+        <td style="padding-left:var(--space-8)">${esc(nm(s.registerId) || 'Register')} · ${esc(nm(s.cashierId))}<div class="text-xs text-muted">${window.UI.formatDateTime(s.openedAt)} → ${window.UI.formatDateTime(s.closedAt)}</div></td>
+        <td class="num"><button class="btn btn-secondary btn-sm" data-action="view">Details</button></td>
+        <td class="num">${fm(s.openingCash)}</td><td class="num">${fm(expected)}</td><td class="num">${fm(s.actualCash)}</td>
+        <td class="num ${diff > 0 ? 'cf-over' : ''}">${diff > 0 ? fm(diff) : '-'}</td>
+        <td class="num ${diff < 0 ? 'cf-short' : ''}">${diff < 0 ? fm(-diff) : '-'}</td>
+        <td class="num ${toneClass(diff)}">${diff === 0 ? 'Balanced' : signed(diff)}</td>
+        <td class="num">${p.purchases.length ? `${fm(p.purchasesTotal)} <span class="text-xs text-muted">(${p.purchases.length})</span>` : '-'}</td>
+        <td class="num">${p.expenses.length ? `${fm(p.expensesTotal)} <span class="text-xs text-muted">(${p.expenses.length})</span>` : '-'}</td>
+        <td class="num">${fm(s.actualCash)}</td>
+      </tr>`).join('');
+  }
+
+  function renderLedger() {
+    const body = $('ov-tbody');
+    if (!body || !ovView) return;
+    const f = state.overage;
+    const { groups, total } = ovView;
+    if (!groups.length) {
+      body.innerHTML = `<tr><td colspan="11">${window.UI.emptyStateHtml({ icon: 'sales', title: 'No closed shifts in this period', message: 'Try another period or clear the filters.' })}</td></tr>`;
+      return;
+    }
+    const t = total.totals;
+    body.innerHTML = groups.map((g) => {
+      const x = g.totals; const open = !!f.open[g.key];
+      return `
+        <tr data-key="${esc(g.key)}">
+          <td class="cell-primary"><button class="cf-toggle" data-action="toggle" aria-label="Show shifts">${open ? '▾' : '▸'}</button>${esc(g.label)}</td>
+          <td class="num">${x.shifts}</td><td class="num">${fm(x.float)}</td><td class="num">${fm(x.expected)}</td><td class="num">${fm(x.counted)}</td>
+          <td class="num ${x.over > 0 ? 'cf-over' : ''}">${x.over > 0 ? fm(x.over) : '-'}</td>
+          <td class="num ${x.short > 0 ? 'cf-short' : ''}">${x.short > 0 ? fm(x.short) : '-'}</td>
+          <td class="num ${toneClass(x.net)}" style="font-weight:600">${x.net === 0 ? 'Balanced' : signed(x.net)}</td>
+          <td class="num">${x.purchases ? fm(x.purchases) : '-'}</td><td class="num">${x.expenses ? fm(x.expenses) : '-'}</td>
+          <td class="num" style="font-weight:600">${fm(g.closing)}</td>
+        </tr>${open ? ledgerShiftRows(g) : ''}`;
+    }).join('') + `
+        <tr style="font-weight:700">
+          <td>Total</td><td class="num">${t.shifts}</td><td class="num">${fm(t.float)}</td><td class="num">${fm(t.expected)}</td><td class="num">${fm(t.counted)}</td>
+          <td class="num cf-over">${fm(t.over)}</td><td class="num cf-short">${fm(t.short)}</td><td class="num ${toneClass(t.net)}">${signed(t.net)}</td>
+          <td class="num">${fm(t.purchases)}</td><td class="num">${fm(t.expenses)}</td><td class="num">${fm(t.inBox)}</td>
+        </tr>`;
+
+    body.querySelectorAll('[data-action="toggle"]').forEach((b) => b.addEventListener('click', () => {
+      const k = b.closest('tr').dataset.key; f.open[k] = !f.open[k]; renderLedger();
+    }));
+    body.querySelectorAll('[data-action="view"]').forEach((b) => b.addEventListener('click', () => openShiftDetail(b.closest('tr').dataset.shift)));
+  }
+
+  function exportOverage() {
+    if (!ovView || !ovView.groups.length) return window.UI.toast.warning('Nothing to export for this period');
+    const q = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+    const lines = [['Period', 'Register', 'Cashier', 'Opened', 'Closed', 'Float', 'Expected', 'Counted', 'Over', 'Short', 'Net', 'Purchases paid from drawer', 'Expenses paid from drawer'].map(q).join(',')];
+    ovView.groups.forEach((g) => {
+      const x = g.totals;
+      lines.push([g.label, 'ALL', 'ALL', '', '', x.float, x.expected, x.counted, x.over, x.short, x.net, x.purchases, x.expenses].map(q).join(','));
+      g.rows.forEach(({ s, diff, p, expected }) => lines.push([g.label, nm(s.registerId), nm(s.cashierId), s.openedAt, s.closedAt, s.openingCash, expected, s.actualCash, diff > 0 ? diff : 0, diff < 0 ? -diff : 0, diff, p.purchasesTotal, p.expensesTotal].map(q).join(',')));
+    });
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `cash-overage-${CF().dayKey(new Date())}.csv`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
 
   /* ================================================================== *

@@ -67,7 +67,7 @@
           <tr data-id="${e._id}">
             <td class="text-sm">${window.UI.formatDate(e.expenseDate)}</td>
             <td class="text-sm">${window.UI.escapeHtml(e.category)}</td>
-            <td class="text-sm">${window.UI.escapeHtml(e.description || '—')}</td>
+            <td class="text-sm">${window.UI.escapeHtml(e.description || '—')}${e.paymentMethod === 'CASH' ? ' <span class="badge badge-neutral">Cash</span>' : ''}</td>
             <td class="font-semibold">${window.UI.formatMoney(e.amount)}</td>
             <td><span class="badge ${STATUS_BADGE[e.status]}">${e.status}</span></td>
             <td class="actions">
@@ -120,7 +120,7 @@
           <div class="field"><label>Description</label><input class="input" name="description" placeholder="What was this for?" /></div>
           <div class="form-row">
             <div class="field">
-              <label>Payment method</label>
+              <label>Payment method <span class="text-muted">(Cash counts as paid from your till drawer)</span></label>
               <select class="select" name="paymentMethod">
                 <option value="CASH">Cash</option><option value="MPESA">M-PESA</option><option value="CARD">Card</option><option value="BANK">Bank</option><option value="OTHER">Other</option>
               </select>

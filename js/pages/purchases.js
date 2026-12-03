@@ -31,7 +31,7 @@
  * same full-screen viewer.
  */
 (function () {
-  const state = { page: 1, limit: 10, view: 'list' };
+  const state = { page: 1, limit: 10, view: 'list', preset: 'all', from: '', to: '' };
   let returnsList = null;
   let contentEl;
   let suppliersCache = null;
@@ -52,6 +52,7 @@
     document.getElementById('add-purchase-btn').addEventListener('click', openCreateModal);
     document.getElementById('return-purchase-btn')?.addEventListener('click', () => openReturnWizard());
     bindTabs();
+    window.CashFlow.bindFilterBar(contentEl, 'pu-range', state, () => { state.page = 1; fetchAndRender(true); });
     window.Permissions.applyPermissionGates(contentEl, window.AppShell.getUser());
     // Warm up in the background so "New purchase" and "Add product" open instantly: suppliers + the device copy of the catalog.
     getSuppliers().catch(() => {});
@@ -93,6 +94,12 @@
         </div>
       </div>
       <div id="draft-banner"></div>
+      <div class="card" id="pu-summary" style="margin-bottom:var(--space-4)">
+        <div class="toolbar"><strong>Purchases paid</strong><span class="text-xs text-muted">What was bought and what was paid to suppliers, for any period</span></div>
+        <div style="padding:0 var(--space-6) var(--space-3)">${window.CashFlow.filterBarHtml('pu-range', state)}</div>
+        <div id="pu-tiles" style="padding:0 var(--space-6) var(--space-3)"><div class="skeleton" style="height:70px"></div></div>
+        <div id="pu-glance" style="padding:0 var(--space-6) var(--space-5)"></div>
+      </div>
       <div class="card">
         <div class="tabs" style="padding: 0 var(--space-6)">
           <button class="tab-btn active" data-view="list">Purchases</button>
@@ -1057,13 +1064,83 @@
 
   /* ---------------- list ---------------- */
 
-  async function fetchAndRender() {
+  /* ---- period filter: every purchase is fetched once (30s cache) and sliced here, so any range works ---- */
+  let allCache = null;
+  async function purchasesAll(force) {
+    if (!force && allCache && Date.now() - allCache.at < 30000) return allCache.list;
+    const list = await window.CashFlow.allPages('/purchases', {}, 10);
+    allCache = { at: Date.now(), list };
+    return list;
+  }
+  const pDate = (p) => new Date(p.purchaseDate || p.createdAt).getTime();
+
+  async function listData() {
+    if (state.preset === 'all') {
+      const { data } = await window.Api.get('/purchases', { page: state.page, limit: state.limit });
+      return data;
+    }
+    const r = window.CashFlow.rangeFor(state.preset, state.from, state.to);
+    const lo = r.from ? r.from.getTime() : -Infinity; const hi = r.to ? r.to.getTime() : Infinity;
+    const rows = (await purchasesAll()).filter((p) => pDate(p) >= lo && pDate(p) <= hi).sort((a, b) => pDate(b) - pDate(a));
+    const pages = Math.max(1, Math.ceil(rows.length / state.limit));
+    if (state.page > pages) state.page = pages;
+    return { items: rows.slice((state.page - 1) * state.limit, state.page * state.limit), page: state.page, pages, total: rows.length, limit: state.limit };
+  }
+
+  async function renderPurchaseSummary() {
+    const tiles = document.getElementById('pu-tiles'); const glance = document.getElementById('pu-glance');
+    if (!tiles) return;
+    const CF = window.CashFlow; const M = window.UI.formatMoney;
+    try {
+      const all = await purchasesAll();
+      const r = CF.rangeFor(state.preset, state.from, state.to);
+      const now = new Date();
+      const lastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      const from = r.from ? new Date(Math.min(r.from.getTime(), lastMonth.getTime())) : null;
+      const to = r.to ? new Date(Math.max(r.to.getTime(), now.getTime())) : null;
+      const pays = await CF.loadPurchasePayments({ from, to });
+      const inRange = (t, rg) => (!rg.from || t >= rg.from.getTime()) && (!rg.to || t <= rg.to.getTime());
+
+      const made = all.filter((p) => inRange(pDate(p), r));
+      const madeTotal = made.reduce((a, p) => a + (Number(p.total) || 0), 0);
+      const owed = made.reduce((a, p) => a + (Number(p.balance) || 0), 0);
+      const paid = pays.filter((x) => inRange(new Date(x.at).getTime(), r));
+      const t = CF.totalsFor(paid);
+
+      const tile = (label, value, hint, color) => `<div class="stat-card"><div class="stat-label">${label}</div><div class="stat-value" ${color ? `style="color:${color}"` : ''}>${value}</div>${hint ? `<div class="text-xs text-muted">${hint}</div>` : ''}</div>`;
+      tiles.innerHTML = `
+        <div class="text-xs text-muted" style="margin-bottom:var(--space-2)">${window.UI.escapeHtml(CF.rangeLabel(r))}</div>
+        <div class="cf-tiles">
+          ${tile('Purchases made', M(madeTotal), `${made.length} purchase${made.length === 1 ? '' : 's'}`)}
+          ${tile('Paid to suppliers', M(t.all), `${t.count} payment${t.count === 1 ? '' : 's'}`, 'var(--color-success)')}
+          ${tile('Paid in cash', M(t.drawer), `${t.drawerCount} payment${t.drawerCount === 1 ? '' : 's'} · counted against the till`)}
+          ${tile('Paid another way', M(t.other), 'M-PESA, bank, cheque…')}
+          ${tile('Still owed', M(owed), 'On the purchases made in this period', owed > 0 ? 'var(--color-warning)' : '')}
+        </div>
+        <p class="text-xs text-muted" style="margin-top:var(--space-2)">Payments are taken from the supplier payment records. Payments recorded before this update have no date or method and are not in these totals.</p>`;
+
+      if (glance) {
+        glance.innerHTML = `<div class="cf-glance">${[['today', 'Today'], ['yesterday', 'Yesterday'], ['week', 'This week'], ['month', 'This month'], ['lastmonth', 'Last month']].map(([k, l]) => {
+          const rg = CF.rangeFor(k); const x = CF.totalsFor(pays.filter((q) => inRange(new Date(q.at).getTime(), rg)));
+          return `<button type="button" data-glance="${k}"><small>Paid ${l.toLowerCase()}</small><b>${M(x.all)}</b><span>${M(x.drawer)} in cash</span></button>`;
+        }).join('')}</div>`;
+        glance.querySelectorAll('[data-glance]').forEach((b) => b.addEventListener('click', () => { state.preset = b.dataset.glance; state.page = 1; const bar = document.getElementById('pu-range'); if (bar) bar.outerHTML = CF.filterBarHtml('pu-range', state); CF.bindFilterBar(contentEl, 'pu-range', state, () => { state.page = 1; fetchAndRender(true); }); fetchAndRender(true); }));
+      }
+    } catch (err) {
+      tiles.innerHTML = `<p class="text-sm text-muted">Could not work out the totals: ${window.UI.escapeHtml(err.message || '')}</p>`;
+      if (glance) glance.innerHTML = '';
+    }
+  }
+
+  async function fetchAndRender(keepCache) {
+    if (keepCache !== true) allCache = null; // anything but a filter change may have added / paid a purchase
     const tbody = document.getElementById('purchases-tbody');
     tbody.innerHTML = window.UI.skeletonRows(7, 5);
+    renderPurchaseSummary();
     try {
-      const { data } = await window.Api.get('/purchases', { page: state.page, limit: state.limit });
+      const data = await listData();
       if (!data.items.length) {
-        tbody.innerHTML = `<tr><td colspan="7">${window.UI.emptyStateHtml({ icon: 'box', title: 'No purchases yet' })}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7">${window.UI.emptyStateHtml({ icon: 'box', title: state.preset === 'all' ? 'No purchases yet' : 'No purchases in this period' })}</td></tr>`;
       } else {
         tbody.innerHTML = data.items.map((p) => `
           <tr data-id="${p._id}">
@@ -1077,7 +1154,7 @@
           </tr>
         `).join('');
       }
-      window.UI.renderPagination(document.getElementById('pagination'), data, (p) => { state.page = p; fetchAndRender(); });
+      window.UI.renderPagination(document.getElementById('pagination'), data, (p) => { state.page = p; fetchAndRender(true); });
       window.Permissions.applyPermissionGates(contentEl, window.AppShell.getUser());
       document.querySelectorAll('#purchases-tbody [data-action="view"]').forEach((btn) => {
         btn.addEventListener('click', () => openDetailModal(btn.closest('tr').dataset.id));
@@ -1401,6 +1478,7 @@
         ${purchase.returnedAmount > 0 ? `<div class="pos-totals-row" style="color:var(--color-info)"><span>Returned to supplier ${purchase.returnStatus === 'FULL' ? '(all goods)' : '(part)'}</span><span>− ${window.UI.formatMoney(purchase.returnedAmount)}</span></div>` : ''}
         <div class="pos-totals-row"><span>Paid</span><span>${window.UI.formatMoney(purchase.amountPaid)}</span></div>
         <div class="pos-totals-row" style="color:${purchase.balance > 0 ? 'var(--color-warning)' : ''}"><span>Balance</span><span>${window.UI.formatMoney(purchase.balance)}</span></div>
+        <div id="pd-payments"></div>
       `,
       footerHtml: `
         <button class="btn btn-secondary" data-action="close">Close</button>
@@ -1410,6 +1488,24 @@
         ${canReceive ? `<button class="btn btn-primary" data-action="receive">Mark received</button>` : ''}
       `,
     });
+
+    // Payment history from the supplier payment records (method, who, when).
+    window.Api.get('/supplier-finance/payments', { supplierId: purchase.supplierId?._id || purchase.supplierId, status: 'COMPLETED', page: 1, limit: 100 })
+      .then(({ data }) => {
+        const mine = (data.items || []).filter((x) => (x.allocations || []).some((a) => String(a.purchaseId) === String(purchase._id)));
+        const box = modal.querySelector('#pd-payments');
+        if (!box || !mine.length) return;
+        box.innerHTML = `
+          <h4 style="margin-top:var(--space-4)">Payments (${mine.length})</h4>
+          <div class="table-wrap"><table class="table" style="min-width:0">
+            <thead><tr><th>When</th><th>Paid with</th><th>By</th><th class="num">Amount</th></tr></thead>
+            <tbody>${mine.map((x) => { const a = x.allocations.find((q) => String(q.purchaseId) === String(purchase._id)); return `<tr>
+              <td class="text-sm">${window.UI.formatDateTime(x.paidAt || x.createdAt)}</td>
+              <td class="text-sm">${esc(window.CashFlow.methodLabel(x.method))}${x.reference ? ` <span class="text-xs text-muted">${esc(x.reference)}</span>` : ''}</td>
+              <td class="text-sm">${esc(window.CashFlow.nameOf(x.createdBy) || '-')}</td>
+              <td class="num">${window.UI.formatMoney(a ? a.amount : x.amount)}</td></tr>`; }).join('')}</tbody>
+          </table></div>`;
+      }).catch(() => {});
 
     const gallery = modal.querySelector('#inv-gallery');
     if (gallery) bindCards(gallery, (purchase.attachments || []).map(remoteItem));
@@ -1570,25 +1666,41 @@
   }
 
   function openPaymentModal(purchase) {
+    const supplierId = purchase.supplierId?._id || purchase.supplierId;
     const modal = window.UI.openModal({
       title: 'Record payment',
       bodyHtml: `
         <form id="pay-form">
           <p class="text-sm text-secondary" style="margin-bottom: var(--space-3)">Balance owed: ${window.UI.formatMoney(purchase.balance)}</p>
           <div class="field"><label>Amount (KES)</label><input class="input" name="amount" type="number" step="0.01" min="0.01" max="${purchase.balance}" required value="${purchase.balance}" /></div>
+          <div class="field"><label>Paid with</label>
+            <select class="select" name="method">
+              <option value="CASH">Cash (from the till drawer)</option><option value="MPESA">M-PESA</option><option value="BANK">Bank transfer</option><option value="CHEQUE">Cheque</option><option value="OTHER">Other</option>
+            </select>
+            <span class="field-hint" id="pay-hint">Cash is counted as money paid out of your till drawer, so it shows on your shift when it is closed.</span></div>
+          <div class="field"><label>Reference <span class="text-muted">(optional)</span></label><input class="input" name="reference" maxlength="100" placeholder="M-PESA code, cheque no., etc." /></div>
         </form>
       `,
       footerHtml: `<button class="btn btn-secondary" data-action="cancel">Cancel</button><button class="btn btn-primary" data-action="save">Record</button>`,
     });
+    const methodSel = modal.querySelector('[name="method"]');
+    methodSel.addEventListener('change', () => { modal.querySelector('#pay-hint').style.visibility = methodSel.value === 'CASH' ? 'visible' : 'hidden'; });
     modal.querySelector('[data-action="cancel"]').addEventListener('click', window.UI.closeModal);
     modal.querySelector('[data-action="save"]').addEventListener('click', async () => {
       const form = modal.querySelector('#pay-form');
       if (!form.reportValidity()) return;
       const raw = window.UI.serializeForm(form);
+      const amount = Number(raw.amount);
       try {
-        await window.Api.post(`/purchases/${purchase._id}/payments`, { amount: raw.amount });
+        // The supplier payment record keeps the method, the time and who paid, which the shift reports need.
+        await window.Api.post('/supplier-finance/payments', {
+          supplierId, amount, method: raw.method, reference: raw.reference || undefined,
+          branchId: purchase.branchId?._id || purchase.branchId || window.AppShell.getActiveBranchId() || undefined,
+          allocations: [{ purchaseId: purchase._id, amount }],
+        });
         window.UI.toast.success('Payment recorded');
         window.UI.closeModal();
+        allCache = null;
         fetchAndRender();
       } catch (err) {
         window.UI.toast.error(err.message);

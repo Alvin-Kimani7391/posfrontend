@@ -1240,10 +1240,17 @@
           <span>${diff === 0 ? 'Balanced' : diff > 0 ? 'Over' : 'Short'}</span><span>${fm(Math.abs(diff))}</span>
         </div>
         ${window.CashCount.breakdownHtml(shift.denominations)}
+        <div id="ss-payouts"></div>
       `,
       footerHtml: `<button class="btn btn-primary" data-action="close">Done</button>`,
     });
     modal.querySelector('[data-action="close"]').addEventListener('click', window.UI.closeModal);
+    // What was paid out of the drawer during the shift (purchases + expenses). Skipped quietly if this role cannot read them.
+    if (window.CashFlow && shift && shift._id) {
+      window.CashFlow.shiftPayoutsBlock(shift, { compact: true })
+        .then((html) => { const box = modal.querySelector('#ss-payouts'); if (box) box.innerHTML = html || ''; })
+        .catch(() => {});
+    }
   }
 
   /* ================================================================== *

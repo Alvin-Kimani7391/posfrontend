@@ -365,7 +365,19 @@
     return html;
   }
 
+  /** Shift-closed alerts also show what the cashier paid out of the drawer during the shift (purchases + expenses). */
+  async function loadShiftPayouts(modal, shiftId) {
+    const box = modal.querySelector('#nd-payouts');
+    try {
+      if (!window.CashFlow) throw new Error('no helper');
+      const { data } = await window.Api.get(`/shifts/${shiftId}`);
+      const html = await window.CashFlow.shiftPayoutsBlock(data.shift);
+      if (box) box.innerHTML = html || '';
+    } catch { if (box) box.innerHTML = ''; }
+  }
+
   function openDetail(n) {
+    const shiftId = n.type === 'SHIFT_CLOSED' ? (n.data && n.data.shiftId) : '';
     const meta = NT.meta(n.type);
     const when = new Intl.DateTimeFormat((window.UI && window.UI.dateLocale ? window.UI.dateLocale() : 'en-KE'), { dateStyle: 'full', timeStyle: 'medium' }).format(new Date(n.createdAt));
 
@@ -381,10 +393,12 @@
         <p>${esc(n.message)}</p>
         ${n.branchId?.name ? `<p class="text-sm text-muted">Branch: ${esc(n.branchId.name)}</p>` : ''}
         ${detailBodyHtml(n)}
+        ${shiftId ? '<div id="nd-payouts"><p class="text-xs text-muted" style="margin-top:var(--space-4)">Loading purchases and expenses paid from the drawer…</p></div>' : ''}
       `,
       footerHtml: `<button class="btn btn-primary" data-action="close">Close</button>`,
     });
     modal.querySelector('[data-action="close"]').addEventListener('click', window.UI.closeModal);
+    if (shiftId) loadShiftPayouts(modal, shiftId);
 
     if (!n.readAt) {
       n.readAt = new Date().toISOString();
