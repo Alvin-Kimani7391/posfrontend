@@ -134,14 +134,13 @@
     #receipt-print-area .rcpt-owed { display: flex; justify-content: space-between; gap: 8px; border: 2px solid #b91c1c; color: #b91c1c; font-weight: 800; padding: 5px 8px; margin-top: 6px; }
 
     /* --- footer --- */
+    #receipt-print-area .rcpt-sys { text-align: center; font-size: 10.5px; line-height: 1.4; color: #333; }
     #receipt-print-area .rcpt-served { text-align: center; font-size: 11.5px; margin-top: 2px; }
     #receipt-print-area .rcpt-custom { text-align: center; margin-top: 3px; color: #444; font-size: 11px; }
     #receipt-print-area .rcpt-footer-msg { text-align: center; margin-top: 8px; font-weight: 700; font-size: 12px; }
     #receipt-print-area .rcpt-thanks { text-align: center; margin-top: 8px; font-weight: 800; font-size: 12px; }
     #receipt-print-area .rcpt-bc { text-align: center; margin: 2px 0 6px; }
     #receipt-print-area .rcpt-bc svg { display: block; width: 100%; height: 50px; margin: 0 auto; }
-    #receipt-print-area .rcpt-bc-no { font-family: "Courier New", Courier, monospace; font-size: 12px; font-weight: 700; letter-spacing: .12em; margin-top: 2px; word-break: break-all; }
-    #receipt-print-area .rcpt-bc-note { font-size: 10px; font-weight: 600; color: #444; margin-top: 1px; }
     #receipt-print-area .rcpt-prov { text-align: center; font-weight: 800; border: 2px solid #111; padding: 5px 6px; margin-bottom: 8px; }
     #receipt-print-area .rcpt-prov span { font-weight: 500; font-size: 11px; }
   `;
@@ -201,12 +200,24 @@
     `;
   }
 
+  /** The register (till) the sale was rung on. The receipt's own data wins; otherwise the register of the shift open on this till (only for sales made since that shift opened). */
+  let currentRegister = { name: '', since: 0 };
+  function setRegister(name, since) { currentRegister = { name: String(name || ''), since: since ? new Date(since).getTime() : 0 }; }
+  function registerName(receipt) {
+    const d = receipt.receiptData || {};
+    const own = d.register?.name || d.till?.name || d.registerName || d.tillName || d.shift?.registerId?.name || d.shift?.registerName
+      || receipt.register?.name || receipt.registerName || receipt.till?.name || receipt.tillName || '';
+    if (own) return String(own);
+    const sold = new Date(receipt.createdAt).getTime();
+    return currentRegister.name && (!currentRegister.since || !Number.isFinite(sold) || sold >= currentRegister.since) ? currentRegister.name : '';
+  }
+
   /** Code 128 barcode of the receipt number (what verify.html looks up). Empty if there is no number or barcode.js is missing. */
   function barcodeBlock(receipt) {
     const no = String(receipt.receiptNumber || '').trim();
     if (!no || !window.Barcode) return '';
     try {
-      return `<div class="rcpt-bc">${window.Barcode.svg(no, { fluid: true, height: 50, module: 2, quiet: 10, className: 'rcpt-bc-svg' })}<div class="rcpt-bc-no">${esc(no)}</div><div class="rcpt-bc-note">Scan to verify this receipt</div></div>`;
+      return `<div class="rcpt-bc">${window.Barcode.svg(no, { fluid: true, height: 50, module: 2, quiet: 10, className: 'rcpt-bc-svg' })}</div>`;
     } catch { return ''; }
   }
 
@@ -239,7 +250,8 @@
         ${kv('Receipt No', esc(receipt.receiptNumber))}
         ${receipt.invoiceNumber ? kv('Invoice No', esc(receipt.invoiceNumber)) : ''}
         ${kv('Date', window.UI.formatDateTime(receipt.createdAt))}
-        ${d.customer ? kv('Customer', esc(d.customer.name)) : ''}
+        ${b.showCashierName !== false && d.cashier?.name ? kv('Served by', esc(d.cashier.name)) : ''}
+        ${registerName(receipt) ? kv('Till', esc(registerName(receipt))) : ''}
         <hr class="rcpt-hr">
         ${barcodeBlock(receipt)}
         <hr class="rcpt-hr">
@@ -267,9 +279,10 @@
         </div>
 
         <hr class="rcpt-hr">
-        ${b.showCashierName !== false && d.cashier?.name ? `<div class="rcpt-served">You were served by <b>${esc(d.cashier.name)}</b></div>` : ''}
         ${(b.customLines || []).map((line) => `<div class="rcpt-custom">${esc(line)}</div>`).join('')}
         ${b.footerMessage ? `<div class="rcpt-footer-msg">${esc(b.footerMessage)}</div>` : '<div class="rcpt-thanks">Thank you for shopping with us!</div>'}
+        <hr class="rcpt-hr">
+        <div class="rcpt-sys">System designed &amp; maintained by<br><b>Six Star Technologies</b><br>Call 0 111 976 842</div>
       </div>
     `;
   }
@@ -359,5 +372,5 @@
     }
   }
 
-  window.ReceiptView = { renderReceiptHtml, showReceiptModal, printReceipt };
+  window.ReceiptView = { renderReceiptHtml, showReceiptModal, printReceipt, setRegister };
 })(window);
