@@ -202,14 +202,24 @@
 
   /** The register (till) the sale was rung on. The receipt's own data wins; otherwise the register of the shift open on this till (only for sales made since that shift opened). */
   let currentRegister = { name: '', since: 0 };
-  function setRegister(name, since) { currentRegister = { name: String(name || ''), since: since ? new Date(since).getTime() : 0 }; }
+  function setRegister(name, since) {
+    currentRegister = { name: String(name || ''), since: since ? new Date(since).getTime() : 0 };
+    try { localStorage.setItem('pos.currentRegister', JSON.stringify(currentRegister)); } catch { /* ignore */ }
+  }
+  function knownRegister() {
+    if (currentRegister.name) return currentRegister;
+    try { const o = window.Offline?.shifts?.current?.(); const n = o && (o.registerId?.name || o.registerName); if (n) return { name: String(n), since: o.openedAt ? new Date(o.openedAt).getTime() : 0 }; } catch { /* ignore */ }
+    try { const r = JSON.parse(localStorage.getItem('pos.currentRegister') || 'null'); if (r && r.name) return r; } catch { /* ignore */ }
+    return { name: '', since: 0 };
+  }
   function registerName(receipt) {
     const d = receipt.receiptData || {};
     const own = d.register?.name || d.till?.name || d.registerName || d.tillName || d.shift?.registerId?.name || d.shift?.registerName
       || receipt.register?.name || receipt.registerName || receipt.till?.name || receipt.tillName || '';
     if (own) return String(own);
     const sold = new Date(receipt.createdAt).getTime();
-    return currentRegister.name && (!currentRegister.since || !Number.isFinite(sold) || sold >= currentRegister.since) ? currentRegister.name : '';
+    const cur = knownRegister();
+    return cur.name && (!cur.since || !Number.isFinite(sold) || sold >= cur.since) ? cur.name : '';
   }
 
   /** Code 128 barcode of the receipt number (what verify.html looks up). Empty if there is no number or barcode.js is missing. */
@@ -250,8 +260,7 @@
         ${kv('Receipt No', esc(receipt.receiptNumber))}
         ${receipt.invoiceNumber ? kv('Invoice No', esc(receipt.invoiceNumber)) : ''}
         ${kv('Date', window.UI.formatDateTime(receipt.createdAt))}
-        ${b.showCashierName !== false && d.cashier?.name ? kv('Served by', esc(d.cashier.name)) : ''}
-        ${registerName(receipt) ? kv('Till', esc(registerName(receipt))) : ''}
+        ${(() => { const cn = b.showCashierName !== false && d.cashier?.name ? esc(d.cashier.name) : ''; const rn = registerName(receipt); return cn || rn ? kv('Served by', `${cn}${cn && rn ? ' &middot; ' : ''}${esc(rn)}`) : ''; })()}
         <hr class="rcpt-hr">
         ${barcodeBlock(receipt)}
         <hr class="rcpt-hr">
