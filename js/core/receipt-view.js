@@ -11,6 +11,11 @@
  * file never fetches live business settings, so a reprint always matches
  * exactly what was originally printed even if the owner changes settings later.
  *
+ * DESIGN: same family as the printed purchase order (clean sans-serif, black title
+ * band, solid TOTAL bar, boxed balance). Discounts are shown clearly: the line's
+ * gross amount is struck through, the discount (with %) sits under the name and
+ * the net amount is the bold figure; a "You saved" line sums them at the bottom.
+ *
  * ITEMS TABLE: three columns, like a supermarket till slip.
  *
  *   Item                    QTY      Amount
@@ -52,6 +57,12 @@
     return window.UI.formatMoney(n);
   }
 
+  /** Amount without the currency word (the slip states KES once) - 1450 -> "1,450.00" */
+  function num(n) {
+    const v = Number(n) || 0;
+    return v.toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
   const PAY_LABEL = { CASH: 'Cash', MPESA: 'M-PESA', MOBILE_MONEY: 'Mobile money', CARD: 'Card', BANK: 'Bank', TRADE_IN: 'Trade-in', OTHER: 'Other' };
   function esc(s) {
     return window.UI.escapeHtml(s == null ? '' : String(s));
@@ -68,43 +79,62 @@
    * Receipt styles (self-contained - see header note)
    * ------------------------------------------------------------------ */
   const RECEIPT_CSS = `
-    #receipt-print-area { font-family: 'Courier New', Courier, monospace; font-size: 13px; line-height: 1.35; color: #111; margin: 0 auto; box-sizing: border-box; }
-    #receipt-print-area.rcpt-58 { font-size: 12px; }
+    #receipt-print-area { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 12.5px; line-height: 1.35; color: #111; background: #fff; margin: 0 auto; padding: 16px 14px 18px; border: 1px solid #e3e3e3; border-radius: 10px; box-sizing: border-box; font-variant-numeric: tabular-nums; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    #receipt-print-area.rcpt-58 { font-size: 11.5px; padding: 12px 10px 14px; }
     #receipt-print-area * { box-sizing: border-box; }
-    #receipt-print-area .rcpt-header-msg { text-align: center; margin-bottom: 6px; font-weight: 600; }
-    #receipt-print-area .rcpt-biz { text-align: center; margin-bottom: 10px; }
-    #receipt-print-area .rcpt-biz img { max-height: 48px; margin-bottom: 6px; }
-    #receipt-print-area .rcpt-biz-name { font-weight: 700; font-size: 15px; }
-    #receipt-print-area .rcpt-meta { border-top: 1px dashed #999; border-bottom: 1px dashed #999; padding: 6px 0; margin-bottom: 6px; }
+    #receipt-print-area .rcpt-hr { border: 0; border-top: 1px dashed #111; margin: 8px 0; }
+    #receipt-print-area .rcpt-hr.solid { border-top: 1.5px solid #111; }
 
-    #receipt-print-area .rcpt-items { width: 100%; border-collapse: collapse; margin-bottom: 4px; }
-    #receipt-print-area .rcpt-items th { padding: 2px 0 4px; font-weight: 700; border-bottom: 1px solid #999; text-align: left; }
-    #receipt-print-area .rcpt-items td { padding: 5px 0 4px; vertical-align: top; }
-    #receipt-print-area .rcpt-items tbody tr + tr td { border-top: 1px dotted #ccc; }
-    #receipt-print-area .rcpt-c-item { width: 100%; padding-right: 8px; text-align: left; word-break: break-word; overflow-wrap: anywhere; }
-    #receipt-print-area .rcpt-c-qty { text-align: center; white-space: nowrap; padding-right: 8px; }
-    #receipt-print-area th.rcpt-c-qty { text-align: center; }
-    #receipt-print-area .rcpt-c-amt { text-align: right; white-space: nowrap; }
-    #receipt-print-area th.rcpt-c-amt { text-align: right; }
-    #receipt-print-area .rcpt-name { font-weight: 600; }
-    #receipt-print-area .rcpt-unit { color: #555; }
-    #receipt-print-area .rcpt-disc { color: #555; }
-    #receipt-print-area .rcpt-count { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; padding-top: 4px; border-top: 1px dotted #ccc; color: #555; font-size: 12px; }
+    /* --- header: who sold it --- */
+    #receipt-print-area .rcpt-header-msg { text-align: center; margin-bottom: 6px; font-weight: 600; font-size: 11px; }
+    #receipt-print-area .rcpt-biz { text-align: center; }
+    #receipt-print-area .rcpt-biz img { display: block; max-height: 50px; max-width: 70%; margin: 0 auto 5px; }
+    #receipt-print-area .rcpt-biz-name { font-weight: 800; font-size: 18px; letter-spacing: .01em; text-transform: uppercase; line-height: 1.15; word-break: break-word; }
+    #receipt-print-area.rcpt-58 .rcpt-biz-name { font-size: 15px; }
+    #receipt-print-area .rcpt-biz-line { font-size: 11px; margin-top: 1px; }
+    #receipt-print-area .rcpt-doc { text-align: center; font-weight: 800; font-size: 12px; letter-spacing: .2em; text-transform: uppercase; }
 
-    #receipt-print-area .rcpt-row { display: flex; justify-content: space-between; gap: 8px; }
-    #receipt-print-area .rcpt-totals { border-top: 1px dashed #999; padding-top: 6px; }
-    #receipt-print-area .rcpt-grand { font-weight: 700; font-size: 14px; margin-top: 4px; }
-    #receipt-print-area .rcpt-pay { border-top: 1px dashed #999; margin-top: 6px; padding-top: 6px; }
-    #receipt-print-area .rcpt-muted { color: #666; }
-    #receipt-print-area .rcpt-owed { color: #b91c1c; font-weight: 600; }
-    #receipt-print-area .rcpt-custom { text-align: center; margin-top: 4px; color: #666; font-size: 12px; }
-    #receipt-print-area .rcpt-footer-msg { text-align: center; margin-top: 10px; color: #666; }
-    #receipt-print-area .rcpt-qr { text-align: center; margin-top: 12px; padding-top: 8px; border-top: 1px dashed #999; }
-    #receipt-print-area .rcpt-qr svg { display: block; width: 132px; height: 132px; margin: 0 auto 4px; }
-    #receipt-print-area.rcpt-58 .rcpt-qr svg { width: 108px; height: 108px; }
-    #receipt-print-area .rcpt-qr-note { font-size: 11px; font-weight: 700; }
-    #receipt-print-area .rcpt-qr-no { font-size: 10px; color: #666; word-break: break-all; }
-    #receipt-print-area .rcpt-prov { text-align: center; font-weight: 700; border: 2px solid #111; padding: 4px 6px; margin-bottom: 8px; }
+    /* --- receipt facts --- */
+    #receipt-print-area .rcpt-kv { display: flex; justify-content: space-between; gap: 10px; padding: 1px 0; font-size: 12px; }
+    #receipt-print-area .rcpt-kv > span:first-child { flex: none; color: #555; }
+    #receipt-print-area .rcpt-kv > span:last-child { text-align: right; font-weight: 700; min-width: 0; word-break: break-word; }
+
+    /* --- items: name on top, "qty x price" and the line amount underneath --- */
+    #receipt-print-area .rcpt-head { display: flex; justify-content: space-between; font-size: 10px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
+    #receipt-print-area .rcpt-line { padding: 5px 0 4px; }
+    #receipt-print-area .rcpt-line + .rcpt-line { border-top: 1px dotted #aaa; }
+    #receipt-print-area .rcpt-name { font-weight: 700; font-size: 13px; line-height: 1.25; word-break: break-word; overflow-wrap: anywhere; text-transform: uppercase; }
+    #receipt-print-area .rcpt-calc { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-top: 1px; }
+    #receipt-print-area .rcpt-qp { color: #444; font-size: 12px; }
+    #receipt-print-area .rcpt-amt { font-weight: 800; font-size: 13px; white-space: nowrap; }
+    #receipt-print-area .rcpt-dline { display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; font-style: italic; }
+    #receipt-print-area .rcpt-tag { font-size: 9px; font-weight: 700; letter-spacing: .05em; border: 1px solid #111; border-radius: 3px; padding: 0 3px; margin-left: 4px; vertical-align: 1px; }
+    #receipt-print-area .rcpt-count { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; font-weight: 600; color: #444; margin-bottom: 6px; }
+
+    /* --- totals: the number the customer cares about is the biggest thing on the slip --- */
+    #receipt-print-area .rcpt-row { display: flex; justify-content: space-between; gap: 8px; padding: 1px 0; }
+    #receipt-print-area .rcpt-grand { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-weight: 800; font-size: 20px; line-height: 1.2; padding: 6px 0; margin: 6px 0 2px; border-top: 1.5px solid #111; border-bottom: 1.5px solid #111; }
+    #receipt-print-area.rcpt-58 .rcpt-grand { font-size: 17px; }
+    #receipt-print-area .rcpt-grand small { font-size: 11px; font-weight: 700; letter-spacing: .06em; margin-right: 4px; }
+    #receipt-print-area .rcpt-saved { font-weight: 700; }
+    #receipt-print-area .rcpt-pay { margin-top: 2px; }
+    #receipt-print-area .rcpt-split { font-weight: 700; font-size: 10px; letter-spacing: .1em; text-transform: uppercase; margin-top: 6px; }
+    #receipt-print-area .rcpt-muted { color: #555; font-size: 11px; }
+    #receipt-print-area .rcpt-change { font-weight: 800; font-size: 14px; }
+    #receipt-print-area .rcpt-owed { display: flex; justify-content: space-between; gap: 8px; border: 2px solid #b91c1c; color: #b91c1c; font-weight: 800; padding: 5px 8px; margin-top: 6px; }
+
+    /* --- footer --- */
+    #receipt-print-area .rcpt-served { text-align: center; font-size: 11.5px; margin-top: 2px; }
+    #receipt-print-area .rcpt-custom { text-align: center; margin-top: 3px; color: #444; font-size: 11px; }
+    #receipt-print-area .rcpt-footer-msg { text-align: center; margin-top: 8px; font-weight: 700; font-size: 12px; }
+    #receipt-print-area .rcpt-thanks { text-align: center; margin-top: 8px; font-weight: 800; font-size: 12px; }
+    #receipt-print-area .rcpt-qr { text-align: center; margin-top: 10px; padding-top: 8px; border-top: 1px dashed #111; }
+    #receipt-print-area .rcpt-qr svg { display: block; width: 120px; height: 120px; margin: 0 auto 4px; }
+    #receipt-print-area.rcpt-58 .rcpt-qr svg { width: 100px; height: 100px; }
+    #receipt-print-area .rcpt-qr-note { font-size: 10.5px; font-weight: 700; }
+    #receipt-print-area .rcpt-qr-no { font-size: 10px; color: #666; word-break: break-all; margin-top: 1px; }
+    #receipt-print-area .rcpt-prov { text-align: center; font-weight: 800; border: 2px solid #111; padding: 5px 6px; margin-bottom: 8px; }
+    #receipt-print-area .rcpt-prov span { font-weight: 500; font-size: 11px; }
   `;
 
   /* ------------------------------------------------------------------ *
@@ -146,29 +176,19 @@
     const units = lines.reduce((sum, l) => sum + l.units, 0);
 
     return `
-      <table class="rcpt-items">
-        <thead>
-          <tr>
-            <th class="rcpt-c-item">Item</th>
-            <th class="rcpt-c-qty">QTY</th>
-            <th class="rcpt-c-amt">Amount</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${lines.map((l) => `
-            <tr>
-              <td class="rcpt-c-item">
-                <div class="rcpt-name">${esc(l.name)}</div>
-                <div class="rcpt-unit">@ ${money(l.unit)}${l.priceType === 'WHOLESALE' ? ' (wholesale)' : ''}</div>
-                ${l.discount ? `<div class="rcpt-disc">Discount -${money(l.discount)}</div>` : ''}
-              </td>
-              <td class="rcpt-c-qty">${qty(l.quantity)}</td>
-              <td class="rcpt-c-amt">${money(l.total)}</td>
-            </tr>
-          `).join('')}
-        </tbody>
-      </table>
-      ${lines.length ? `<div class="rcpt-count"><span>Items: ${lines.length}</span><span>Units: ${qty(units)}</span></div>` : ''}
+      <div class="rcpt-head"><span>Item</span><span>Amount (KES)</span></div>
+      <hr class="rcpt-hr solid" style="margin:3px 0 2px">
+      ${lines.map((l) => `
+        <div class="rcpt-line">
+          <div class="rcpt-name">${esc(l.name)}${l.priceType === 'WHOLESALE' ? '<span class="rcpt-tag">WHSL</span>' : ''}</div>
+          <div class="rcpt-calc">
+            <span class="rcpt-qp">${qty(l.quantity)} x ${num(l.unit)}</span>
+            <span class="rcpt-amt">${num(l.discount ? l.total + l.discount : l.total)}</span>
+          </div>
+          ${l.discount ? `<div class="rcpt-dline"><span>Discount</span><span>-${num(l.discount)}</span></div>` : ''}
+        </div>
+      `).join('')}
+      ${lines.length ? `<hr class="rcpt-hr"><div class="rcpt-count"><span>Items: ${lines.length}</span><span>Units: ${qty(units)}</span></div>` : ''}
     `;
   }
 
@@ -195,51 +215,59 @@
     const b = d.business || {};
     const is58 = b.paperWidth === '58mm';
     const width = is58 ? 240 : 320;
+    const kv = (k, v) => `<div class="rcpt-kv"><span>${k}</span><span>${v}</span></div>`;
+    const saved = (Number(d.itemDiscount) || 0) + (Number(d.cartDiscount) || 0);
+    const pays = d.payments || [];
+    const isSplit = pays.filter((p) => p.method !== 'TRADE_IN').length > 1 || (pays.length >= 1 && d.balance > 0);
 
     return `
       <style>${RECEIPT_CSS}</style>
       <div id="receipt-print-area" class="${is58 ? 'rcpt-58' : 'rcpt-80'}" style="max-width: ${width}px">
-        ${receipt.offline && receipt.status !== 'synced' ? '<div class="rcpt-prov">PROVISIONAL RECEIPT<br><span style="font-weight:400">Fiscal tax invoice follows after sync</span></div>' : ''}
+        ${receipt.offline && receipt.status !== 'synced' ? '<div class="rcpt-prov">PROVISIONAL RECEIPT<br><span>Fiscal tax invoice follows after sync</span></div>' : ''}
         ${b.headerMessage ? `<div class="rcpt-header-msg">${esc(b.headerMessage)}</div>` : ''}
         <div class="rcpt-biz">
           ${b.logo ? `<img src="${b.logo}" alt="" />` : ''}
           <div class="rcpt-biz-name">${esc(b.name || '')}</div>
-          ${b.address ? `<div>${esc(b.address)}</div>` : ''}
-          ${b.phone ? `<div>${esc(b.phone)}</div>` : ''}
-          ${b.showKraPin !== false && b.kraPin ? `<div>PIN: ${esc(b.kraPin)}</div>` : ''}
+          ${d.branch?.name ? `<div class="rcpt-biz-line"><b>${esc(d.branch.name)}</b></div>` : ''}
+          ${b.address ? `<div class="rcpt-biz-line">${esc(b.address)}</div>` : ''}
+          ${b.phone ? `<div class="rcpt-biz-line">Tel: ${esc(b.phone)}</div>` : ''}
+          ${b.showKraPin !== false && b.kraPin ? `<div class="rcpt-biz-line">PIN: ${esc(b.kraPin)}</div>` : ''}
         </div>
-        <div class="rcpt-meta">
-          <div>Receipt: ${esc(receipt.receiptNumber)}</div>
-          ${receipt.invoiceNumber ? `<div>Invoice: ${esc(receipt.invoiceNumber)}</div>` : ''}
-          <div>Date: ${window.UI.formatDateTime(receipt.createdAt)}</div>
-          ${b.showCashierName !== false ? `<div>Cashier: ${esc(d.cashier?.name || '')}</div>` : ''}
-          ${d.customer ? `<div>Customer: ${esc(d.customer.name)}</div>` : ''}
-          ${d.branch?.name ? `<div>Branch: ${esc(d.branch.name)}</div>` : ''}
-        </div>
+        <hr class="rcpt-hr">
+        <div class="rcpt-doc">${d.balance > 0 ? 'Credit Sale' : 'Sales Receipt'}</div>
+        <hr class="rcpt-hr">
+        ${kv('Receipt No', esc(receipt.receiptNumber))}
+        ${receipt.invoiceNumber ? kv('Invoice No', esc(receipt.invoiceNumber)) : ''}
+        ${kv('Date', window.UI.formatDateTime(receipt.createdAt))}
+        ${d.customer ? kv('Customer', esc(d.customer.name)) : ''}
+        <hr class="rcpt-hr">
 
         ${renderItemsTable(d.items)}
 
-        <div class="rcpt-totals">
-          <div class="rcpt-row"><span>Subtotal</span><span>${money(d.subtotal)}</span></div>
-          ${d.itemDiscount ? `<div class="rcpt-row"><span>Item discounts</span><span>-${money(d.itemDiscount)}</span></div>` : ''}
-          ${d.cartDiscount ? `<div class="rcpt-row"><span>Cart discount</span><span>-${money(d.cartDiscount)}</span></div>` : ''}
-          <div class="rcpt-row"><span>Tax</span><span>${money(d.tax)}</span></div>
-          <div class="rcpt-row rcpt-grand"><span>TOTAL</span><span>${money(d.total)}</span></div>
-        </div>
+        <div class="rcpt-row"><span>Subtotal</span><span>${num(d.subtotal)}</span></div>
+        ${d.itemDiscount ? `<div class="rcpt-row"><span>Item discounts</span><span>-${num(d.itemDiscount)}</span></div>` : ''}
+        ${d.cartDiscount ? `<div class="rcpt-row"><span>Cart discount</span><span>-${num(d.cartDiscount)}</span></div>` : ''}
+        <div class="rcpt-row"><span>VAT / Tax</span><span>${num(d.tax)}</span></div>
+        <div class="rcpt-grand"><span>TOTAL</span><span><small>KES</small>${num(d.total)}</span></div>
+        ${saved > 0 ? `<div class="rcpt-row rcpt-saved"><span>You saved</span><span>${num(saved)}</span></div>` : ''}
+
         <div class="rcpt-pay">
-          ${(d.payments || []).filter((p) => p.method !== 'TRADE_IN').length > 1 || ((d.payments || []).length >= 1 && d.balance > 0) ? '<div class="rcpt-row rcpt-split"><span><strong>SPLIT PAYMENT</strong></span><span></span></div>' : ''}
-          ${(d.payments || []).map((p) => `
+          ${isSplit ? '<div class="rcpt-split">Split payment</div>' : ''}
+          ${pays.map((p) => `
             <div class="rcpt-row">
-              <span>${esc(PAY_LABEL[p.method] || p.method)}${p.method === 'MPESA' && b.showMpesaReceiptCode !== false && p.externalTransactionId ? ` <span class="rcpt-muted">(M-PESA: ${esc(p.externalTransactionId)})</span>` : p.reference ? ` (${esc(p.reference)})` : ''}</span>
-              <span>${money(p.amount)}</span>
+              <span>${esc(PAY_LABEL[p.method] || p.method)}${p.method === 'MPESA' && b.showMpesaReceiptCode !== false && p.externalTransactionId ? ` <span class="rcpt-muted">${esc(p.externalTransactionId)}</span>` : p.reference ? ` <span class="rcpt-muted">${esc(p.reference)}</span>` : ''}</span>
+              <span>${num(p.amount)}</span>
             </div>
-            ${p.method === 'CASH' && Number(p.amountTendered) > Number(p.amount) ? `<div class="rcpt-row rcpt-muted"><span>Cash received</span><span>${money(p.amountTendered)}</span></div>` : ''}
+            ${p.method === 'CASH' && Number(p.amountTendered) > Number(p.amount) ? `<div class="rcpt-row rcpt-muted"><span>Cash tendered</span><span>${num(p.amountTendered)}</span></div>` : ''}
           `).join('')}
-          ${d.changeGiven ? `<div class="rcpt-row"><span>Change</span><span>${money(d.changeGiven)}</span></div>` : ''}
-          ${d.balance > 0 ? `<div class="rcpt-row rcpt-owed"><span>On credit - balance owed</span><span>${money(d.balance)}</span></div>` : ''}
+          ${d.changeGiven ? `<div class="rcpt-row rcpt-change"><span>CHANGE</span><span>${num(d.changeGiven)}</span></div>` : ''}
+          ${d.balance > 0 ? `<div class="rcpt-owed"><span>BALANCE OWED</span><span>KES ${num(d.balance)}</span></div>` : ''}
         </div>
+
+        <hr class="rcpt-hr">
+        ${b.showCashierName !== false && d.cashier?.name ? `<div class="rcpt-served">You were served by <b>${esc(d.cashier.name)}</b></div>` : ''}
         ${(b.customLines || []).map((line) => `<div class="rcpt-custom">${esc(line)}</div>`).join('')}
-        ${b.footerMessage ? `<div class="rcpt-footer-msg">${esc(b.footerMessage)}</div>` : ''}
+        ${b.footerMessage ? `<div class="rcpt-footer-msg">${esc(b.footerMessage)}</div>` : '<div class="rcpt-thanks">Thank you for shopping with us!</div>'}
         ${qrBlock(receipt)}
       </div>
     `;
@@ -257,8 +285,8 @@
   <title>${esc(receipt.receiptNumber)}</title>
   <style>
     @page { size: ${paper} auto; margin: 3mm; }
-    html, body { margin: 0; padding: 0; background: #fff; color: #000; }
-    #receipt-print-area { max-width: 100% !important; }
+    html, body { margin: 0; padding: 0; background: #fff; color: #000; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    #receipt-print-area { max-width: 100% !important; padding: 0 !important; border: 0 !important; border-radius: 0 !important; }
     /* Thermal printers wash out grey text - print everything solid black. */
     #receipt-print-area, #receipt-print-area * { color: #000 !important; }
   </style>
