@@ -260,7 +260,8 @@
         ${kv('Receipt No', esc(receipt.receiptNumber))}
         ${receipt.invoiceNumber ? kv('Invoice No', esc(receipt.invoiceNumber)) : ''}
         ${kv('Date', window.UI.formatDateTime(receipt.createdAt))}
-        ${(() => { const cn = b.showCashierName !== false && d.cashier?.name ? esc(d.cashier.name) : ''; const rn = registerName(receipt); return cn || rn ? kv('Served by', `${cn}${cn && rn ? ' &middot; ' : ''}${esc(rn)}`) : ''; })()}
+        ${b.showCashierName !== false && d.cashier?.name ? kv('Served by', esc(d.cashier.name)) : ''}
+        ${registerName(receipt) ? kv('Counter', esc(registerName(receipt))) : ''}
         <hr class="rcpt-hr">
         ${barcodeBlock(receipt)}
         <hr class="rcpt-hr">
