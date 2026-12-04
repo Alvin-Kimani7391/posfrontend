@@ -41,9 +41,10 @@
  * carry everything it needs - that also guarantees the on-screen receipt and
  * the printed one match. No app CSS file needs to change for the receipt.
  *
- * QR VERIFICATION: every receipt with a verifyToken prints a QR code at the bottom. Scanning it opens verify.html, where
- * staff sign in and see the sale straight from the server - a QR that matches no sale means a FAKE receipt.
- * The QR is drawn locally (js/core/qr-encoder.js, no network), so a till that is OFFLINE still prints it.
+ * BARCODE VERIFICATION: every receipt prints a Code 128 barcode of its receipt number, right under the
+ * receipt details and BEFORE the items. Scanning it on verify.html (camera, or a USB scanner into the box)
+ * makes staff sign in and see the sale straight from the server - a barcode that matches no sale means a FAKE
+ * receipt. It is drawn locally (js/core/barcode.js, no network), so a till that is OFFLINE still prints it.
  *
  * PRINTING: printReceipt() prints through a hidden iframe (no pop-up window, so
  * pop-up blockers can't stop it and it can run automatically after a sale).
@@ -53,6 +54,15 @@
  * solid black.
  */
 (function (window) {
+  // The receipt barcode needs js/core/barcode.js. Pages that don't include it get it loaded from the same folder.
+  try {
+    if (!window.Barcode && document.currentScript && document.currentScript.src) {
+      const sc = document.createElement('script');
+      sc.src = document.currentScript.src.replace(/receipt-view\.js(\?.*)?$/, 'barcode.js');
+      document.head.appendChild(sc);
+    }
+  } catch { /* barcode simply won't show */ }
+
   function money(n) {
     return window.UI.formatMoney(n);
   }
@@ -128,11 +138,10 @@
     #receipt-print-area .rcpt-custom { text-align: center; margin-top: 3px; color: #444; font-size: 11px; }
     #receipt-print-area .rcpt-footer-msg { text-align: center; margin-top: 8px; font-weight: 700; font-size: 12px; }
     #receipt-print-area .rcpt-thanks { text-align: center; margin-top: 8px; font-weight: 800; font-size: 12px; }
-    #receipt-print-area .rcpt-qr { text-align: center; margin-top: 10px; padding-top: 8px; border-top: 1px dashed #111; }
-    #receipt-print-area .rcpt-qr svg { display: block; width: 120px; height: 120px; margin: 0 auto 4px; }
-    #receipt-print-area.rcpt-58 .rcpt-qr svg { width: 100px; height: 100px; }
-    #receipt-print-area .rcpt-qr-note { font-size: 10.5px; font-weight: 700; }
-    #receipt-print-area .rcpt-qr-no { font-size: 10px; color: #666; word-break: break-all; margin-top: 1px; }
+    #receipt-print-area .rcpt-bc { text-align: center; margin: 2px 0 6px; }
+    #receipt-print-area .rcpt-bc svg { display: block; width: 100%; height: 50px; margin: 0 auto; }
+    #receipt-print-area .rcpt-bc-no { font-family: "Courier New", Courier, monospace; font-size: 12px; font-weight: 700; letter-spacing: .12em; margin-top: 2px; word-break: break-all; }
+    #receipt-print-area .rcpt-bc-note { font-size: 10px; font-weight: 600; color: #444; margin-top: 1px; }
     #receipt-print-area .rcpt-prov { text-align: center; font-weight: 800; border: 2px solid #111; padding: 5px 6px; margin-bottom: 8px; }
     #receipt-print-area .rcpt-prov span { font-weight: 500; font-size: 11px; }
   `;
@@ -192,21 +201,12 @@
     `;
   }
 
-  /** The link a receipt's QR code opens: PUBLIC_APP_URL (config.js) if set, else verify.html next to the current page. */
-  function verifyUrl(token) {
-    if (!token) return '';
+  /** Code 128 barcode of the receipt number (what verify.html looks up). Empty if there is no number or barcode.js is missing. */
+  function barcodeBlock(receipt) {
+    const no = String(receipt.receiptNumber || '').trim();
+    if (!no || !window.Barcode) return '';
     try {
-      const configured = window.APP_CONFIG && window.APP_CONFIG.PUBLIC_APP_URL;
-      const page = configured ? `${String(configured).replace(/\/+$/, '')}/verify.html` : new URL('verify.html', window.location.href).toString().split(/[?#]/)[0];
-      return `${page}?t=${encodeURIComponent(token)}`;
-    } catch { return ''; }
-  }
-
-  function qrBlock(receipt) {
-    const url = verifyUrl(receipt.verifyToken);
-    if (!url || !window.QREncoder) return '';
-    try {
-      return `<div class="rcpt-qr">${window.QREncoder.toSvg(url, { ecl: 'M', border: 1, title: 'Receipt verification code' })}<div class="rcpt-qr-note">Scan to verify this receipt</div><div class="rcpt-qr-no">${esc(receipt.receiptNumber || '')}</div></div>`;
+      return `<div class="rcpt-bc">${window.Barcode.svg(no, { fluid: true, height: 50, module: 2, quiet: 10, className: 'rcpt-bc-svg' })}<div class="rcpt-bc-no">${esc(no)}</div><div class="rcpt-bc-note">Scan to verify this receipt</div></div>`;
     } catch { return ''; }
   }
 
@@ -241,6 +241,8 @@
         ${kv('Date', window.UI.formatDateTime(receipt.createdAt))}
         ${d.customer ? kv('Customer', esc(d.customer.name)) : ''}
         <hr class="rcpt-hr">
+        ${barcodeBlock(receipt)}
+        <hr class="rcpt-hr">
 
         ${renderItemsTable(d.items)}
 
@@ -268,7 +270,6 @@
         ${b.showCashierName !== false && d.cashier?.name ? `<div class="rcpt-served">You were served by <b>${esc(d.cashier.name)}</b></div>` : ''}
         ${(b.customLines || []).map((line) => `<div class="rcpt-custom">${esc(line)}</div>`).join('')}
         ${b.footerMessage ? `<div class="rcpt-footer-msg">${esc(b.footerMessage)}</div>` : '<div class="rcpt-thanks">Thank you for shopping with us!</div>'}
-        ${qrBlock(receipt)}
       </div>
     `;
   }

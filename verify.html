@@ -30,7 +30,7 @@
   <main class="vf-main">
     <div class="vf-eyebrow">Receipt verification</div>
     <h1 class="vf-title">Confirm a receipt before goods leave the shop</h1>
-    <p class="vf-lede">Scan the QR code printed on the receipt. We check it against the sale recorded in your system.</p>
+    <p class="vf-lede">Scan the barcode printed on the receipt. We check it against the sale recorded in your system.</p>
 
     <div class="vf-loading" id="vf-loading"><span class="spinner"></span></div>
 
@@ -70,12 +70,12 @@
           <g stroke-width="0" fill="currentColor" opacity=".9"><rect x="34" y="34" width="22" height="22" rx="4"/><rect x="76" y="34" width="22" height="22" rx="4"/><rect x="34" y="76" width="22" height="22" rx="4"/><rect x="76" y="76" width="9" height="9" rx="2"/><rect x="89" y="89" width="9" height="9" rx="2"/><rect x="76" y="89" width="9" height="9" rx="2" opacity=".45"/></g>
         </svg>
       </div>
-      <div class="vf-scan-copy"><h2>Scan the receipt QR code</h2><p>Hold the camera steady over the code at the bottom of the receipt.</p></div>
+      <div class="vf-scan-copy"><h2>Scan the receipt barcode</h2><p>Hold the camera steady over the barcode near the top of the receipt.</p></div>
       <div class="vf-cta">
         <button type="button" class="vf-btn" id="vf-scan-btn"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>Open camera</button>
       </div>
       <form class="vf-manual" id="vf-manual-form" novalidate>
-        <label class="vf-label" for="vf-manual">QR code damaged? Enter the receipt number</label>
+        <label class="vf-label" for="vf-manual">Or use a USB scanner here / type the receipt number</label>
         <div class="vf-row">
           <input class="vf-input" type="text" id="vf-manual" placeholder="RCT-MAIN-000123" autocomplete="off" autocapitalize="characters" spellcheck="false" />
           <button type="submit" class="vf-btn quiet" id="vf-manual-btn">Check</button>

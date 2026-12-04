@@ -1,7 +1,7 @@
 /**
  * verify.js - receipt verification page.
- *   verify.html?t=<token>   opened by scanning the QR printed on a receipt / invoice
- *   verify.html             staff scan a receipt's QR with the camera (or type the receipt number)
+ *   verify.html?t=<token>   opened by scanning a QR link printed on an older receipt / invoice
+ *   verify.html             staff scan the receipt BARCODE (or an older QR) with the camera, a USB scanner, or type the receipt number
  * Staff sign in with the SAME credentials as the POS (email/phone + password, or employee code + PIN). If they are
  * already signed in to the POS on this device, they go straight through. The server decides: GENUINE or FAKE.
  */
@@ -90,6 +90,14 @@
     const raw = String(text || '').trim();
     try { const t = new URL(raw).searchParams.get('t'); if (t) return t; } catch { /* not a URL */ }
     return TOKEN_RE.test(raw) ? raw : raw.slice(0, 120) || 'unreadable';
+  }
+
+  /** What a scan means: our link / a long token -> token; anything else (the receipt-number barcode) -> receipt number. */
+  function inputFromScan(text) {
+    const raw = String(text || '').trim();
+    try { if (new URL(raw).searchParams.get('t')) return { token: tokenFromScan(raw) }; } catch { /* not a URL */ }
+    if (TOKEN_RE.test(raw) && raw.length >= 28) return { token: raw };
+    return { receiptNumber: raw.slice(0, 60) || 'unreadable' };
   }
 
   async function check(input) {
@@ -195,7 +203,7 @@
 
   function scan() {
     if (!window.BarcodeScanner) return window.UI.toast.error('Scanner not available.');
-    window.BarcodeScanner.openCameraModal({ title: 'Scan receipt QR', qr: true, onDetect: (text) => check({ token: tokenFromScan(text) }) });
+    window.BarcodeScanner.openCameraModal({ title: 'Scan receipt barcode', qr: false, hint: 'Point the camera at the barcode on the receipt', onDetect: (text) => check(inputFromScan(text)) });
   }
 
   function setupScan() {
@@ -204,7 +212,7 @@
       e.preventDefault();
       const v = $('vf-manual').value.trim();
       if (!v) return;
-      check({ receiptNumber: v });
+      check(inputFromScan(v)); // a USB scanner types the barcode here and presses Enter
     });
   }
 
