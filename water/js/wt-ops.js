@@ -66,7 +66,8 @@
       const reload = () => { close(); detail(id); if (V._pg) V.production(V._pg); };
       d.querySelectorAll('[data-a]').forEach((btn) => btn.onclick = () => run(btn, async () => {
         const a = btn.dataset.a;
-        if (a === 'approve' || a === 'start') { await Api.post(`/water/production/${id}/${a}`, {}); toast.ok(a === 'approve' ? 'Approved' : 'Production started'); reload(); }
+        if (window.WT.hub && (a === 'approve' || a === 'start' || a === 'record')) { close(); window.WT.hub.runBatch({ batchId: id }, () => window.WT.hub.refreshProduction()); }
+        else if (a === 'approve' || a === 'start') { await Api.post(`/water/production/${id}/${a}`, {}); toast.ok(a === 'approve' ? 'Approved' : 'Production started'); reload(); }
         else if (a === 'cancel' || a === 'reverse') { const why = prompt(a === 'cancel' ? 'Why is this batch cancelled?' : 'Why is this batch reversed? Water and materials go back to stock.'); if (!why || why.trim().length < 5) return; await Api.post(`/water/production/${id}/${a}`, { reason: why.trim() }); toast.ok('Done'); reload(); }
         else if (a === 'record') recordSheet(b, reload);
         else if (a === 'inspect') inspectSheet(b, reload);

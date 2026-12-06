@@ -8,7 +8,7 @@
   const list = (d) => Array.isArray(d) ? d : (d && (d.items || Object.values(d).find(Array.isArray))) || [];
   const toast = { ok: (m) => UI.toast.success(m), err: (m) => UI.toast.error(m), warn: (m) => UI.toast.warning(m) };
   const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
-  const V = {}, NAV = [['sep', '', 'Operations'], ['plant', 'tank', 'Plant floor'], ['quality', 'shield', 'Quality release'], ['sep', '', 'Production'], ['catalog', 'bottle', 'Products & recipes'], ['production', 'factory', 'Bottling'], ['finished', 'box', 'Finished goods'], ['sep', '', 'Sales'], ['sell', 'pos', 'Sales'], ['customers', 'users', 'Customers'], ['refills', 'faucet', 'Refill prices'], ['sep', '', 'Money'], ['finance', 'chart', 'Profit and loss'], ['expenses', 'tag', 'Expenses'], ['reports', 'trendup', 'Reports'], ['payables', 'truck', 'Supplier bills'], ['closing', 'flag', 'Daily closing'], ['sep', '', 'Business'], ['x_staff', 'users', 'Staff'], ['x_access', 'lock', 'Access control'], ['x_billing', 'receipt', 'Billing'], ['x_notify', 'alert', 'Notifications'], ['x_sms', 'tag', 'SMS and alerts'], ['x_tickets', 'flag', 'Support tickets'], ['x_bset', 'cog', 'Business settings'], ['sep', '', 'Manage'], ['activity', 'history', 'Activity'], ['insights', 'chart', 'Insights'], ['settings', 'sliders', 'Settings']];
+  const V = {}, NAV = [['sep', '', 'Operations'], ['plant', 'tank', 'Plant floor'], ['quality', 'shield', 'Quality release'], ['sep', '', 'Production'], ['catalog', 'bottle', 'Products & recipes'], ['production', 'factory', 'Bottling'], ['finished', 'box', 'Finished goods'], ['sep', '', 'Sales'], ['sell', 'pos', 'Sales'], ['customers', 'users', 'Customers'], ['refills', 'faucet', 'Refill prices'], ['sep', '', 'Money'], ['reports', 'trendup', 'Reports'], ['expenses', 'tag', 'Expenses'], ['payables', 'truck', 'Suppliers'], ['closing', 'flag', 'Daily closing'], ['sep', '', 'Business'], ['x_staff', 'users', 'Staff'], ['x_access', 'lock', 'Access control'], ['x_billing', 'receipt', 'Billing'], ['x_notify', 'alert', 'Notifications'], ['x_sms', 'tag', 'SMS and alerts'], ['x_tickets', 'flag', 'Support tickets'], ['x_bset', 'cog', 'Business settings'], ['sep', '', 'Manage'], ['activity', 'history', 'Activity'], ['settings', 'sliders', 'Settings']];
 
   /** Small modal sheet used by pages (products, settings...). */
   function sheet(title, html, onMount) {
@@ -30,7 +30,7 @@
     S.branch = Storage.getActiveBranchId() || (S.user && (S.user.branchId || (S.user.branchIds || [])[0]));
     if (!S.branch) { try { const { data } = await Api.get('/branches'); const b = list(data.branches || data)[0]; S.branch = b && b._id; Storage.setActiveBranchId(S.branch); } catch (e) { /* ignore */ } }
     /* make sure every page module is loaded even if index.html is an older copy (no stale-cache problems) */
-    for (const [f, ok] of [['js/wt-ops.js', () => window.WT.ops], ['js/wt-sales.js', () => V.sell], ['js/wt-extra.js', () => V.recipes], ['js/wt-hub.js', () => V.catalog]]) {
+    for (const [f, ok] of [['js/wt-ops.js', () => window.WT.ops], ['js/wt-sales.js', () => V.sell], ['js/wt-extra.js', () => V.recipes], ['js/wt-hub.js', () => V.catalog], ['js/wt-v2.js', () => window.WT._v2]]) {
       if (ok()) continue; await new Promise((res) => { const s = document.createElement('script'); s.src = f + '?v=' + Date.now(); s.onload = s.onerror = res; document.head.appendChild(s); });
     }
     shell(); window.addEventListener('hashchange', route);
@@ -46,7 +46,7 @@
     $('#out').onclick = () => { Storage.clearSession(); location.href = '../login.html'; };
   }
   function route() {
-    clearInterval(S.timer); const id = (location.hash || '#/plant').split('/')[1] || 'plant', fn = V[id] || V.plant, pg = $('#pg');
+    clearInterval(S.timer); const AL = { finance: 'reports', insights: 'reports' }; let id = (location.hash || '#/plant').split('/')[1] || 'plant'; if (AL[id]) { id = AL[id]; try { history.replaceState(null, '', '#/' + id); } catch (e) { /* ignore */ } } const fn = V[id] || V.plant, pg = $('#pg');
     document.querySelectorAll('.wt-nav a').forEach((a) => a.classList.toggle('on', a.dataset.id === id));
     $('#ttl').textContent = (NAV.find((n) => n[0] === id) || [, , id === 'setup' ? 'Set up your plant' : 'Plant floor'])[2];
     pg.innerHTML = '<div class="wt-grid"><div class="skel"></div><div class="skel"></div><div class="skel"></div></div>';
@@ -105,16 +105,23 @@
   const doneBanner = () => { const m = P.done; P.done = null; return m ? `<div class="wt-done" style="margin-bottom:12px"><span class="wt-doneic">${IC('checkc', 26, 2)}</span><div>${m}</div></div>` : ''; };
   const noTank = (m) => `<div class="wt-card"><p>${m}</p><a class="wt-btn" href="#/settings">Open settings</a></div>`;
 
-  /** Plays the water movement on the real plant: pipes flow, tanks change level, purifier works. Resolves when the POST AND the animation are both done. */
-  async function play({ path, raw, ms, levels, purify, truck, post }) {
-    P.busy = true; const btn = $('.wt-run'); if (btn) btn.disabled = true;
-    A.flow(P.L, path, raw); if (truck) A.truck('driving'); if (purify) A.purifier(true, 0, 'Starting…');
+  /** Status banner pinned on top of the plant scene: shows what is happening, a progress bar, then "Done". */
+  function runBar() { let b = $('#wt-run', P.box); if (!b) { P.box.insertAdjacentHTML('afterbegin', '<div class="wt-runbar" id="wt-run" hidden><span class="ico"></span><div class="tx"><b></b><small></small></div><div class="pg"><i></i></div></div>'); b = $('#wt-run', P.box); } return b; }
+  function setRun(state, title, sub, pct) { const b = runBar(); clearTimeout(b._t); b.hidden = false; b.className = 'wt-runbar ' + state; $('b', b).textContent = title; $('small', b).textContent = sub || ''; $('.pg i', b).style.width = Math.max(0, Math.min(100, pct || 0)) + '%';
+    $('.ico', b).innerHTML = state === 'done' ? IC('checkc', 30, 2.2) : state === 'err' ? IC('x', 28, 2.4) : '<span class="wt-spin"></span>'; if (state !== 'run') b._t = setTimeout(() => { b.hidden = true; }, state === 'done' ? 6000 : 7000); }
+  const toScene = () => { try { P.box.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) { window.scrollTo({ top: 0, behavior: 'smooth' }); } };
+
+  /** Plays the water movement on the real plant: page scrolls up to the plant, pipes flow, tanks change level, purifier works, then "Done". Resolves when the POST AND the animation are both done. */
+  async function play({ path, raw, ms, levels, purify, truck, post, title, doneText }) {
+    P.busy = true; const btn = $('.wt-run'); if (btn) btn.disabled = true; toScene();
+    setRun('run', title || 'Working...', 'Starting...', 2);
+    A.flow(P.L, path, raw); if (truck) A.truck('driving'); if (purify) A.purifier(true, 0, 'Starting...');
     ghost(levels, ms);
-    const stages = ['Sediment filter', 'Carbon filter', 'Reverse osmosis', 'UV sterilising']; const t0 = performance.now();
-    const anim = new Promise((res) => { const step = (t) => { const k = Math.min(1, (t - t0) / ms); if (purify) A.purifier(true, k * 100, stages[Math.min(3, Math.floor(k * 4))]); k < 1 ? requestAnimationFrame(step) : res(); }; requestAnimationFrame(step); });
+    const stages = purify ? ['Sediment filter', 'Carbon filter', 'Reverse osmosis', 'UV sterilising'] : truck ? ['Truck arriving', 'Connecting the hose', 'Pumping water in', 'Finishing up'] : ['Opening the valve', 'Moving the water', 'Moving the water', 'Finishing up']; const t0 = performance.now();
+    const anim = new Promise((res) => { const step = (t) => { const k = Math.min(1, (t - t0) / ms), st = stages[Math.min(3, Math.floor(k * 4))]; if (purify) A.purifier(true, k * 100, st); setRun('run', title || 'Working...', st + '...', k * 96); k < 1 ? requestAnimationFrame(step) : res(); }; requestAnimationFrame(step); });
     const [r] = await Promise.allSettled([post(), anim]); A.stopFlow(); if (truck) A.truck('in'); if (purify) A.purifier(false, r.status === 'fulfilled' ? 100 : 0, r.status === 'fulfilled' ? 'Done' : 'Stopped');
-    P.busy = false; if (r.status === 'rejected') { unghost(); await refresh(true); toast.err(r.reason.message || 'Could not complete'); return null; }
-    await refresh(true); setTimeout(() => A.purifier(false, 0, 'Ready'), 2500); return r.value;
+    P.busy = false; if (r.status === 'rejected') { setRun('err', 'Stopped', r.reason.message || 'Could not complete', 0); unghost(); await refresh(true); toast.err(r.reason.message || 'Could not complete'); return null; }
+    setRun('done', 'Done', doneText || 'Saved', 100); await refresh(true); setTimeout(() => A.purifier(false, 0, 'Ready'), 2500); return r.value;
   }
   const runMs = (l) => Math.max(2400, Math.min(6000, 1800 + l / 6));
 
@@ -127,7 +134,7 @@
       <div><label>Pump into tank</label>${pick('tank', raws, f.tank)}</div>
       <div class="wt-f"><div><label>Litres delivered</label><input class="wt-big" data-k="del" inputmode="decimal" placeholder="0"><div class="wt-chips">${[1000, 5000, 10000].map((n) => `<button type="button" data-set="del" data-val="${n}">${fmt(n)}</button>`).join('')}</div></div>
       <div><label>Lost on the way (L)</label><input class="wt-big" data-k="loss" inputmode="decimal" placeholder="0"></div></div>
-      <div class="wt-f"><div><label>Supplier</label><input data-k="sup" placeholder="e.g. County water bowser"></div><div><label>Invoice no.</label><input data-k="inv"></div><div><label>Water cost</label><input data-k="cost" inputmode="decimal" placeholder="0"></div><div><label>Transport cost</label><input data-k="tr" inputmode="decimal" placeholder="0"></div></div>
+      <div class="wt-f"><div><label>Supplier</label><input data-k="sup" list="wt-suplist" autocomplete="off" placeholder="Pick a saved supplier or type a new one"></div><div><label>Invoice no.</label><input data-k="inv"></div><div><label>Water cost</label><input data-k="cost" inputmode="decimal" placeholder="0"></div><div><label>Transport cost</label><input data-k="tr" inputmode="decimal" placeholder="0"></div></div>
       <div id="lr" hidden><label>Reason for the loss</label><input data-k="reason" placeholder="Spillage, leaking hose, short delivery…"></div></div></div>
       <div class="wt-sum"><h4>Delivery summary</h4><div id="sm"></div><button class="wt-btn aq wt-run" id="go">${IC('truck', 20)} Receive & pump in</button></div></div>`;
     const calc = () => { const t = tankById(f.tank), d = val(f.del), l = val(f.loss), acc = Math.max(0, d - l), after = t.currentLitres + acc, cost = val(f.cost) + val(f.tr); const allowed = dl.enforced && dl.perDeliveryLitres ? d * dl.allowanceLitres / dl.perDeliveryLitres : null;
@@ -136,8 +143,8 @@
       $('#go', el).disabled = !(d > 0 && acc > 0 && l <= d && acc <= t.freeLitres + 0.001); ghost([[t.id, acc]]); markSel([t.id]); const pth = A.path.receive(P.L, t.id); if (acc > 0 && pth) A.flow(P.L, pth, true); else A.stopFlow(); };
     bind(el, f, calc); calc();
     $('#go', el).onclick = async () => { const t = tankById(f.tank), d = val(f.del), l = val(f.loss), acc = d - l; const body = { tankId: t.id, deliveredLitres: d, deliveryLossLitres: l, purchaseCost: val(f.cost), transportCost: val(f.tr), ...(f.sup && { supplierName: f.sup }), ...(f.inv && { invoiceNo: f.inv }), ...(f.reason && { lossReason: f.reason }), ...(f.notes && { notes: f.notes }) };
-      const r = await play({ path: A.path.receive(P.L, t.id), raw: true, ms: runMs(acc), levels: [[t.id, acc]], truck: true, post: () => Api.post('/water/receipts', body, { idempotencyKey: Api.newIdempotencyKey() }) });
-      if (r) { P.done = `<b>${L(acc)} L received</b> into ${E(t.name)}.`; receive(el); } else calc(); };
+      const r = await play({ path: A.path.receive(P.L, t.id), raw: true, ms: runMs(acc), levels: [[t.id, acc]], truck: true, title: 'Receiving water', doneText: L(acc) + ' L pumped into ' + t.name, post: () => Api.post('/water/receipts', body, { idempotencyKey: Api.newIdempotencyKey() }) });
+      if (r && f.sup && window.WT.supEnsure) window.WT.supEnsure(f.sup); if (r) { P.done = `<b>${L(acc)} L received</b> into ${E(t.name)}.`; receive(el); } else calc(); };
   }
 
   /* ---------- transfer ---------- */
@@ -161,7 +168,7 @@
       $('#sm', el).innerHTML = sumRows([[E(a.name) + ' after', L(Math.max(0, a.currentLitres - n)) + ' L'], [E(b.name) + ' after', L(Math.min(b.capacityLitres, b.currentLitres + n)) + ' L']]) + w;
       $('#go', el).disabled = !(n > 0 && n <= a.availableLitres + 0.001 && n <= b.freeLitres + 0.001); ghost([[a.id, -n], [b.id, n]]); markSel([a.id, b.id]); const p = A.path.transfer(P.L, a.id, b.id); if (n > 0 && p) A.flow(P.L, p, a.kind === 'RAW'); else A.stopFlow(); };
     const run = async () => { const a = tankById(f.from), b = tankById(f.to), n = val(f.lit);
-      const r = await play({ path: A.path.transfer(P.L, a.id, b.id), raw: a.kind === 'RAW', ms: runMs(n), levels: [[a.id, -n], [b.id, n]], post: () => Api.post('/water/transfers', { fromTankId: a.id, toTankId: b.id, litres: n, ...(f.note && { note: f.note }) }, { idempotencyKey: Api.newIdempotencyKey() }) });
+      const r = await play({ path: A.path.transfer(P.L, a.id, b.id), raw: a.kind === 'RAW', ms: runMs(n), levels: [[a.id, -n], [b.id, n]], title: 'Transferring water', doneText: L(n) + ' L moved from ' + a.name + ' to ' + b.name, post: () => Api.post('/water/transfers', { fromTankId: a.id, toTankId: b.id, litres: n, ...(f.note && { note: f.note }) }, { idempotencyKey: Api.newIdempotencyKey() }) });
       if (r) { P.done = `<b>${L(n)} L moved</b> from ${E(a.name)} to ${E(b.name)}.`; f.lit = ''; render(); } };
     render();
   }
@@ -195,7 +202,7 @@
     $('#rg', el).oninput = (e) => { const v = Math.floor(max() * e.target.value / 100 * 10) / 10; $('[data-k="lit"]', el).value = v; f.lit = v; outEdited = false; getPreview(); calc(); }; calc();
     $('#go', el).onclick = async () => { const a = tankById(f.from), b = tankById(f.to), n = val(f.lit), out = val(f.out);
       const body = { fromTankId: a.id, toTankId: b.id, inputLitres: n, actualOutputLitres: out, ...(f.line && { lineId: f.line }), ...(f.elec !== '' && { electricityCost: val(f.elec) }), ...(f.why && { varianceReason: f.why }) };
-      const r = await play({ path: A.path.purify(P.L, a.id, b.id), raw: false, ms: runMs(n) + 1500, levels: [[a.id, -n], [b.id, out, qc ? out : 0]], purify: true, post: () => Api.post('/water/purifications', body, { idempotencyKey: Api.newIdempotencyKey() }) });
+      const r = await play({ path: A.path.purify(P.L, a.id, b.id), raw: false, ms: runMs(n) + 1500, levels: [[a.id, -n], [b.id, out, qc ? out : 0]], purify: true, title: 'Purifying water', doneText: L(out) + ' L of clean water made from ' + L(n) + ' L', post: () => Api.post('/water/purifications', body, { idempotencyKey: Api.newIdempotencyKey() }) });
       if (r) { const b2 = r.batch || {}; const held = b2.quality && b2.quality.approvalStatus === 'PENDING'; P.done = `<b>${L(out)} L of clean water</b> made from ${L(n)} L (${b2.batchNo || 'batch saved'}).${held ? ` <a href="#/quality" style="color:#1570ef;font-weight:700">Test & release it ${IC('arrow', 14, 2.2)}</a>` : ''}`; purify(el); } };
   }
 

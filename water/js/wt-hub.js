@@ -41,7 +41,7 @@
     const again = () => V.catalog(pg);
     async function body() {
       const hb = $('#hb', pg);
-      if (H.tab === 'materials') { hb.innerHTML = ''; hb.dataset.inner = '1'; await origMat(hb); hb.insertAdjacentHTML('beforeend', `<div class="wt-next"><button class="wt-btn aq" id="tr">${IC('flask', 18)} Next: set recipes &rarr;</button></div>`); $('#tr', hb).onclick = () => show('recipes'); return; }
+      if (H.tab === 'materials') { hb.innerHTML = ''; hb.dataset.inner = '1'; if (window.WT.materialsView) await window.WT.materialsView(hb, again); else await origMat(hb); hb.insertAdjacentHTML('beforeend', `<div class="wt-next"><button class="wt-btn aq" id="tr">${IC('flask', 18)} Next: set recipes &rarr;</button></div>`); $('#tr', hb).onclick = () => show('recipes'); return; }
       if (H.tab === 'recipes') return recipesTab(hb, ps, again);
       productsTab(hb, ps, again);
     }
@@ -78,8 +78,11 @@
     const cp0 = p && p.wholesalePrice > 0 && p.defaultCartonSize ? ru(p.wholesalePrice * p.defaultCartonSize) : '';
     const f = p ? { name: p.name, sku: p.sku || '', vol: p.volumeLitres, pk: p.packagingType, carton: p.defaultCartonSize || '', price: p.sellingPrice || '', cprice: cp0, reorder: p.reorderLevel || 0, status: p.status || 'active', water: cur ? cur.waterPerUnitLitres : p.volumeLitres, waste: cur ? cur.wastagePercent : 0 }
       : { name: '', sku: '', vol: 0.5, pk: 'BOTTLE', carton: 24, price: '', cprice: '', reorder: 0, status: 'active', water: 0.5, waste: 0 };
+    f.smode = (p && window.WT.smode && window.WT.smode.get(p.id)) || 'UNIT';
+    const DK = 'wt.draft.product', saveDraft = () => { if (!p) { try { localStorage.setItem(DK, JSON.stringify({ t: Date.now(), f: { ...f } })); } catch (x) { /* quota */ } } }; let restored = false;
+    if (!p) { try { const dr = JSON.parse(localStorage.getItem(DK) || 'null'); if (dr && dr.f && Date.now() - dr.t < 7 * 864e5 && String(dr.f.name || '').trim()) { Object.assign(f, dr.f); restored = true; } } catch (x) { /* ignore */ } }
     let lines = cur ? cur.lines.map((l) => ({ m: l.materialId, q: l.quantityPerUnit })) : [];
-    let cTouched = cp0 !== '', wTouched = !!cur, lTouched = !!cur, photo = null; const orig = JSON.stringify({ w: +f.water, x: +f.waste, l: lines.map((l) => [l.m, +l.q]).sort() });
+    let cTouched = cp0 !== '' || String(f.cprice) !== '', wTouched = !!cur || (restored && +f.water !== +f.vol), lTouched = !!cur, photo = null; const orig = JSON.stringify({ w: +f.water, x: +f.waste, l: lines.map((l) => [l.m, +l.q]).sort() });
     const byId = () => { const o = {}; mats.forEach((m) => { o[m.id] = m; }); return o; };
     const norm = (s) => String(s || '').toLowerCase().replace(/\s+/g, '');
     /* autofill: pick the bottle of this size, a cap, a label and shrink wrap from your materials */
@@ -99,7 +102,8 @@
       <div class="wt-chips" style="margin:0 0 10px">${SIZES.map((x, i) => `<button type="button" data-z="${i}">${x[0]}</button>`).join('')}</div>
       <div class="wt-f"><div style="grid-column:1/-1"><label>Name</label><input data-k="name" value="${E(f.name)}" placeholder="e.g. Six Star 500 ml"></div><div><label>Litres per bottle</label><input data-k="vol" inputmode="decimal" value="${f.vol}"></div><div><label>Pack type</label><select data-k="pk">${Object.entries(PK).map(([k, l]) => `<option value="${k}" ${k === f.pk ? 'selected' : ''}>${l}</option>`).join('')}</select></div><div><label>Code (optional)</label><input data-k="sku" value="${E(f.sku)}"></div><div><label>Warn me when stock is below</label><input data-k="reorder" inputmode="numeric" value="${f.reorder}"></div></div></div></div>
       <div id="s2">${sec(2, 'Prices', 'The Sales page picks these two prices by itself')}
-      <div class="wt-price"><div><label>Price of 1 bottle</label><input data-k="price" class="wt-big" inputmode="decimal" value="${f.price}" placeholder="0"></div><div><label>Bottles in 1 carton</label><input data-k="carton" class="wt-big" inputmode="numeric" value="${f.carton}"></div><div><label>Price of 1 carton</label><input data-k="cprice" class="wt-big" inputmode="decimal" value="${f.cprice}" placeholder="0"></div></div><div class="mut sm" id="cph" style="margin:6px 0 0"></div></div>
+      <div class="wt-price"><div><label>Price of 1 bottle</label><input data-k="price" class="wt-big" inputmode="decimal" value="${f.price}" placeholder="0"></div><div><label>Bottles in 1 carton</label><input data-k="carton" class="wt-big" inputmode="numeric" value="${f.carton}"></div><div><label>Price of 1 carton</label><input data-k="cprice" class="wt-big" inputmode="decimal" value="${f.cprice}" placeholder="0"></div></div><div class="mut sm" id="cph" style="margin:6px 0 0"></div>
+      <div style="margin-top:12px"><label>On the Sales page, sell this product by default as</label><div class="wt-pick wt-smode" data-pick="smode"><button type="button" data-id="UNIT" class="${f.smode === 'UNIT' ? 'on' : ''}"><b>Single bottle</b><small>1 bottle at the bottle price</small></button><button type="button" data-id="PACK" class="${f.smode === 'PACK' ? 'on' : ''}"><b>Carton / wholesale pack</b><small>A full carton at the carton price</small></button></div><div class="mut sm" style="margin-top:4px">The cashier can still choose the other one with one tap.</div></div></div>
       <div id="s3">${sec(3, 'Recipe', 'What ONE bottle uses. Needed before you can bottle this product')}
       <div class="wt-f"><div><label>Clean water per bottle (litres)</label><input data-k="water" inputmode="decimal" value="${f.water}"></div><div><label>Allowed waste %</label><input data-k="waste" inputmode="decimal" value="${f.waste}"></div></div>
       <div id="rl" style="margin-top:10px"></div>
@@ -118,7 +122,7 @@
       const drawLines = () => { const m = byId(); $('#rl', d).innerHTML = lines.length ? lines.map((l, i) => `<div class="wt-rline"><select data-i="${i}" data-f="m">${mats.map((x) => `<option value="${x.id}" ${x.id === l.m ? 'selected' : ''}>${E(x.name)}</option>`).join('')}</select><input data-i="${i}" data-f="q" inputmode="decimal" value="${l.q}"><span class="u">${E((m[l.m] || {}).stockUnit || '')}</span><span class="c">${money(ru(val(l.q) * avgCost(m[l.m] || {})))}</span><button class="wt-btn sec" data-x="${i}" aria-label="Remove">${IC('x', 16)}</button></div>`).join('') : `<div class="mut sm" style="padding:10px;background:#f6f8fb;border-radius:12px">${mats.length ? 'No materials yet. Tap Autofill or Add material.' : 'You have no materials yet. Tap New material to add your first one (empty bottle).'}</div>`;
         d.querySelectorAll('#rl [data-i]').forEach((x) => x.onchange = x.oninput = () => { lines[+x.dataset.i][x.dataset.f] = x.value; lTouched = true; if (x.dataset.f === 'm') drawLines(); else calc(); });
         d.querySelectorAll('#rl [data-x]').forEach((x) => x.onclick = () => { lines.splice(+x.dataset.x, 1); lTouched = true; drawLines(); }); calc(); };
-      bind(d, f, (k) => { if (k === 'vol' && !wTouched) { f.water = f.vol; setIn('water'); } if (k === 'price' || k === 'carton') autoCarton(); if (k === 'cprice') cTouched = String(f.cprice) !== ''; if (k === 'water' || k === 'waste') wTouched = true; if (k === 'name' || k === 'vol' || k === 'pk') prev(); calc(); });
+      bind(d, f, (k) => { if (k === 'vol' && !wTouched) { f.water = f.vol; setIn('water'); } if (k === 'price' || k === 'carton') autoCarton(); if (k === 'cprice') cTouched = String(f.cprice) !== ''; if (k === 'water' || k === 'waste') wTouched = true; if (k === 'name' || k === 'vol' || k === 'pk') prev(); calc(); saveDraft(); });
       d.querySelectorAll('[data-z]').forEach((b) => b.onclick = () => { const z = SIZES[b.dataset.z]; f.vol = z[1]; f.pk = z[2]; f.carton = z[3]; if (!p && (!f.name || /^Water /.test(f.name))) f.name = 'Water ' + z[0]; if (!wTouched) f.water = f.vol; ['vol', 'pk', 'carton', 'name', 'water'].forEach(setIn); autoCarton(); if (!lTouched) lines = suggest(); prev(); drawLines(); });
       $('#ph', d).onchange = async (e) => { const fl = e.target.files[0]; if (!fl) return; try { photo = await A.savePhoto(p ? p.id : '_new', fl); prev(); } catch (x) { toast.err('Could not use that photo'); } };
       const rp = $('#rp', d); if (rp) rp.onclick = () => { localStorage.removeItem(A.imgKey(p.id)); photo = null; prev(); };
@@ -131,19 +135,31 @@
         const fresh = await getMats(); const hit = fresh.find((x) => x.id === nm.id) || fresh.find((x) => x.name === name); mats.length = 0; fresh.forEach((x) => mats.push(x)); if (hit) { lines.push({ m: hit.id, q: 1 }); lTouched = true; } $('#nmn', d).value = ''; $('#nmf', d).hidden = true; drawLines(); toast.ok('Material added to this recipe'); });
       (async () => { const ps = (await getProducts()).filter((x) => x.hasActiveRecipe && (!p || x.id !== p.id)); const cf = $('#cf', d); ps.forEach((x) => cf.insertAdjacentHTML('beforeend', `<option value="${x.id}">${E(x.name)}</option>`)); if (!ps.length) cf.style.display = 'none';
         cf.onchange = async () => { if (!cf.value) return; const dd = (await Api.get('/water/products/' + cf.value)).data, src = ps.find((x) => x.id === cf.value), rs = dd.recipes || [], r = rs.find((q) => q.id === src.currentRecipeId) || rs[0]; if (r) { lines = r.lines.map((l) => ({ m: l.materialId, q: l.quantityPerUnit })); f.water = r.waterPerUnitLitres; f.waste = r.wastagePercent; ['water', 'waste'].forEach(setIn); wTouched = lTouched = true; drawLines(); toast.ok('Copied. Change what is different.'); } cf.value = ''; }; })();
+      if (restored) toast.warn('Your unsaved product was restored. Press Create product to save it.');
       prev(); drawLines(); autoCarton(); calc(); if (focus === 'recipe') setTimeout(() => { const e = $('#s3', d); if (e) e.scrollIntoView && e.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 120);
       $('#sv', d).onclick = (e) => run(e.currentTarget, async () => {
         if (!f.name.trim()) throw new Error('Enter a product name'); if (!(val(f.price) > 0)) throw new Error('Enter the price of 1 bottle'); if (!(val(f.vol) > 0)) throw new Error('Enter the litres per bottle');
         const n = Math.round(val(f.carton)), cpr = val(f.cprice), wh = n > 0 && cpr > 0 ? ru(cpr / n) : 0;
         const body = { name: f.name.trim(), volumeLitres: val(f.vol), packagingType: f.pk, sellingPrice: val(f.price), wholesalePrice: wh, reorderLevel: Math.round(val(f.reorder)), status: f.status, ...(f.sku.trim() && { sku: f.sku.trim() }), ...(n > 0 && { cartons: [{ name: 'Carton of ' + n, quantity: n, isDefault: true }] }) };
         const ls = lines.filter((l) => val(l.q) > 0).map((l) => ({ materialId: l.m, quantity: val(l.q) })); if (new Set(ls.map((l) => l.materialId)).size !== ls.length) throw new Error('List each material only once in the recipe');
-        let id = p && p.id; if (p) await Api.put('/water/products/' + p.id, body); else { const r = await Api.post('/water/products', { branchId: S.branch, ...body }); id = (r.data.product || {}).id; }
-        if (photo && !p && id) { try { localStorage.setItem(A.imgKey(id), photo); localStorage.removeItem(A.imgKey('_new')); } catch (x) { /* quota */ } }
-        const now = JSON.stringify({ w: +val(f.water), x: +val(f.waste), l: ls.map((l) => [l.materialId, l.quantity]).sort() });
-        if (ls.length && now !== orig) { const r = (await Api.post(`/water/products/${id}/recipes`, { waterPerUnitLitres: val(f.water), wastagePercent: val(f.waste), lines: ls })).data.recipe; const rid = (r && r.id) || ((await Api.get('/water/products/' + id)).data.recipes || [])[0].id; await Api.post(`/water/products/${id}/recipes/${rid}/activate`, {}); }
-        close(); toast.ok(ls.length ? 'Saved. Product, prices and recipe are ready.' : 'Product saved. Set its recipe before bottling.');
-        if (n > 0 && cpr > 0 && Math.abs(wh * n - cpr) > 0.01) toast.warn('Prices are kept per bottle, so this carton will sell at ' + money(ru(wh * n)));
-        if (onSaved) onSaved(); });
+        let created = false, wasNew = !p, id = p && p.id, reused = false;
+        try {
+          /* STEP 1: save the product on its own. It is kept even if the recipe step fails, and a retry updates it instead of making a second one. */
+          if (!p) { const have = (await getProducts()).find((x) => String(x.name).trim().toLowerCase() === body.name.toLowerCase()); if (have) { p = have; id = have.id; reused = true; } }
+          if (p) { await Api.put('/water/products/' + p.id, body); p = { ...p, ...body, id: p.id }; } else { const r = await Api.post('/water/products', { branchId: S.branch, ...body }); const np = (r.data && (r.data.product || r.data)) || {}; id = np.id || np._id; p = { ...np, ...body, id }; }
+          created = true; try { localStorage.removeItem(DK); } catch (x) { /* ignore */ }
+          try { if (id && window.WT.smode) window.WT.smode.set(id, f.smode); } catch (x) { /* ignore */ }
+          if (photo && wasNew && id) { try { localStorage.setItem(A.imgKey(id), photo); localStorage.removeItem(A.imgKey('_new')); } catch (x) { /* quota */ } }
+          /* STEP 2: the recipe. A failure here never loses the product. */
+          let recErr = null;
+          try { const now = JSON.stringify({ w: +val(f.water), x: +val(f.waste), l: ls.map((l) => [l.materialId, l.quantity]).sort() });
+            if (ls.length && (now !== orig || reused)) { const r = (await Api.post(`/water/products/${id}/recipes`, { waterPerUnitLitres: val(f.water), wastagePercent: val(f.waste), lines: ls })).data.recipe; const rid = (r && r.id) || ((await Api.get('/water/products/' + id)).data.recipes || [])[0].id; await Api.post(`/water/products/${id}/recipes/${rid}/activate`, {}); } } catch (x) { recErr = x; }
+          close();
+          if (recErr) toast.warn('Product "' + body.name + '" is saved. The recipe was not: ' + ((recErr.errors && recErr.errors.length ? recErr.errors.map((q) => q.message || q).join(', ') : recErr.message) || 'unknown problem') + '. Open the product and tap Recipe.');
+          else toast.ok(reused ? '"' + body.name + '" already existed, so it was updated.' : ls.length ? 'Saved. Product, prices and recipe are ready.' : 'Product saved. Set its recipe before bottling.');
+          if (n > 0 && cpr > 0 && Math.abs(wh * n - cpr) > 0.01) toast.warn('Prices are kept per bottle, so this carton will sell at ' + money(ru(wh * n)));
+        } finally { if (created && onSaved) onSaved(); }
+      });
     });
     return sh;
   }
@@ -208,6 +224,7 @@
     const fin = (h) => { $('#fin', ov).innerHTML = h; }, close = () => { ov.remove(); if (done) done(); };
     try {
       let b; pct(6);
+      const animate = (u, dur, from, to) => new Promise((res) => { const t0 = performance.now(); const step = (t) => { if (ov.classList.contains('err') || !ov.isConnected) return res(); const k = Math.min(1, (t - t0) / dur); pct(from + (to - from) * k); $('#bc', ov).textContent = fmt(Math.floor(u * k)); msg(b.batchNo, k < 0.55 ? 'Filling bottles with clean water' : k < 0.8 ? 'Fitting the caps' : 'Labelling and packing'); if (k < 1) requestAnimationFrame(step); else res(); }; requestAnimationFrame(step); });
       if (ctx.batchId) b = await getBatch(ctx.batchId); else { b = (await Api.post('/water/production', { productId: ctx.productId, plannedUnits: ctx.units, tankId: ctx.tankId }, { idempotencyKey: KEY() })).data.batch; b = await getBatch(b.id); }
       $('#pimg', ov).innerHTML = imgOf({ id: b.product.id, name: b.product.name, volumeLitres: b.product.volumeLitres }); $('#bu', ov).textContent = fmt(b.plannedUnits); msg(b.batchNo, b.product.name); pct(12);
       const first = b.status;
@@ -215,12 +232,17 @@
       pct(18);
       if (b.status === 'APPROVED') { msg(b.batchNo, 'Starting the line'); await Api.post(`/water/production/${b.id}/start`, {}); b = await getBatch(b.id); }
       pct(24);
-      if (b.status === 'IN_PROGRESS') { msg(b.batchNo, 'Taking clean water and materials from stock'); await Api.post(`/water/production/${b.id}/record`, { startedUnits: b.plannedUnits }, { idempotencyKey: KEY() }); b = await getBatch(b.id); }
-      const units = (b.consumption || {}).startedUnits || b.plannedUnits;
-      if (b.status === 'INSPECTION' && (!ctx.batchId || first !== 'INSPECTION')) {
-        const dur = Math.min(11000, Math.max(5500, units * 35)), t0 = performance.now();
-        await new Promise((res) => { const step = (t) => { const k = Math.min(1, (t - t0) / dur); pct(25 + 75 * k); $('#bc', ov).textContent = fmt(Math.floor(units * k)); msg(b.batchNo, k < 0.55 ? 'Filling bottles with clean water' : k < 0.8 ? 'Fitting the caps' : 'Labelling and packing'); if (k < 1) requestAnimationFrame(step); else res(); }; requestAnimationFrame(step); });
+      let units = b.plannedUnits;
+      if (b.status === 'IN_PROGRESS') {
+        /* the line starts moving NOW and keeps going while the stock is taken, so the client always sees the bottling */
+        msg(b.batchNo, 'Bottling ' + fmt(units) + ' bottles');
+        const dur = Math.min(12000, Math.max(6500, units * 40));
+        const rec = Api.post(`/water/production/${b.id}/record`, { startedUnits: b.plannedUnits }, { idempotencyKey: KEY() }).then(async () => { b = await getBatch(b.id); });
+        await Promise.all([rec, animate(units, dur, 24, 100)]);
+      } else if (b.status === 'INSPECTION' || b.status === 'COMPLETED') {
+        units = (b.consumption || {}).startedUnits || b.plannedUnits; msg(b.batchNo, 'This batch was bottled earlier. Loading the count'); await animate(units, 2800, 60, 100);
       } else pct(100);
+      units = (b.consumption || {}).startedUnits || b.plannedUnits;
       $('#bc', ov).textContent = fmt(units); pct(100); ov.classList.add('done');
       if (b.status === 'INSPECTION') {
         const reqs = b.qualityRequirements || [];
@@ -277,5 +299,5 @@
   function mountBell() { const top = $('.wt-top'); if (!top || $('#wt-bell')) return; const w = document.createElement('div'); w.id = 'wt-bell'; w.className = 'wt-bellw'; w.innerHTML = `<button class="bb" aria-label="Notifications">${BELL}<i class="bd" hidden></i></button><div class="pn" hidden></div>`; const live = $('#upd'); top.insertBefore(w, live || null);
     $('.bb', w).onclick = (e) => { e.stopPropagation(); const pn = $('.pn', w); pn.hidden = !pn.hidden; if (!pn.hidden) { drawPanel(); pull(); } }; document.addEventListener('click', (e) => { if (!w.contains(e.target)) $('.pn', w).hidden = true; }); pull(); }
   setInterval(() => { mountBell(); }, 1000); setInterval(pull, 20000);
-  window.WT.hub = { productSheet, runBatch };
+  window.WT.hub = { productSheet, runBatch, refreshProduction: () => { const pg = $('#pg'); if (pg) V.production(pg); } };
 })();
