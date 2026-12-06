@@ -143,8 +143,8 @@
         recent = Date.now() - last < 10000;
         if (!onExempt && !recent) sessionStorage.setItem('pos.lockRedirectAt', String(Date.now()));
       } catch { /* storage blocked */ }
-      // Pages in a sub-folder (/hardware/, /restaurant/) must go to the ROOT billing page, not /hardware/billing.
-      const sub = p.search(/\/(hardware|restaurant)(\/|$)/);
+      // Pages in a sub-folder (/hardware/, /restaurant/, /water/) must go to the ROOT billing page, not /hardware/billing.
+      const sub = p.search(/\/(hardware|restaurant|water)(\/|$)/);
       const rootPrefix = sub >= 0 ? p.slice(0, sub) : '';
       if (!onExempt && !recent) window.location.replace(`${rootPrefix}${sub >= 0 ? '/' : ''}billing?locked=1`.replace(/^\/\//, '/'));
     }

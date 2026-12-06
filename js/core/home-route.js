@@ -16,6 +16,7 @@
   const RETAIL_HOME = 'dashboard.html';
   const HX_HOME = 'hx-dashboard.html';
   const HW_HOME = 'hardware/index.html';
+  const WT_HOME = 'water/index.html';
   const HW_ROLES = ['SALES_REP', 'DISPATCHER', 'DRIVER'];
   const HX_ROLES = ['WAITER', 'HEAD_WAITER', 'SUPERVISOR', 'CHEF', 'KITCHEN_STAFF', 'BARTENDER', 'EXPEDITOR', 'DELIVERY_RIDER', 'RECEPTIONIST', 'HOUSEKEEPER'];
 
@@ -50,8 +51,12 @@
   /** Hardware & building materials businesses (and their field roles) use the hardware workspace. */
   function isHardware(profile) { return !!profile && profile.businessType === 'hardware'; }
 
+  /** Water bottling & refilling businesses use the water workspace. */
+  function isWater(profile) { return !!profile && (profile.businessType === 'water_bottling' || (profile.featureSettings || {}).waterManagement === true); }
+
   function landingFor(user, profile) {
     const role = user && user.role;
+    if (isWater(profile)) return WT_HOME;
     if (isHardware(profile) || HW_ROLES.includes(role)) return HW_HOME;
     const hx = isHospitality(profile) || HX_ROLES.includes(role);
     if (!hx) return RETAIL_HOME;
@@ -80,6 +85,7 @@
     const user = window.Storage.getUser();
     let profile = cachedProfile();
     if (!profile) { try { profile = await fetchProfile(); } catch { /* offline */ } }
+    if (isWater(profile)) { window.location.replace(WT_HOME); return true; }
     if (isHardware(profile) || HW_ROLES.includes(user && user.role)) { window.location.replace(HW_HOME); return true; }
     if (isHospitality(profile) || HX_ROLES.includes(user && user.role)) {
       window.location.replace(landingFor(user, profile));
@@ -88,5 +94,5 @@
     return false;
   }
 
-  window.HomeRoute = { resolve, landingFor, isHospitality, isHardware, hasRooms, hasRestaurant, cachedProfile, fetchProfile, redirectIfHospitality, HX_ROLES, HX_HOME, RETAIL_HOME };
+  window.HomeRoute = { resolve, landingFor, isWater, WT_HOME, isHospitality, isHardware, hasRooms, hasRestaurant, cachedProfile, fetchProfile, redirectIfHospitality, HX_ROLES, HX_HOME, RETAIL_HOME };
 })(window);
