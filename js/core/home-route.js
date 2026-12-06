@@ -82,6 +82,7 @@
 
   /** Used by retail pages: if this is a hospitality business, go to its own home instead. */
   async function redirectIfHospitality() {
+    if (window.self !== window.top) return false; // embedded inside the water workspace: never redirect
     const user = window.Storage.getUser();
     let profile = cachedProfile();
     if (!profile) { try { profile = await fetchProfile(); } catch { /* offline */ } }

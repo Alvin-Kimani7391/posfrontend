@@ -252,3 +252,17 @@
 /* sheets and toasts mount on <body>, outside .wt, so they need the tokens too */
 :root{--p:#1570ef;--pd:#0f5bd0;--aq:#0ea5e9;--aq2:#38bdf8;--ink:#0e1116;--mut:#6b7280;--line:#e8ebf0;--bg:#f4f5f8;--card:#fff;--ok:#20b04a;--warn:#b86e00;--bad:#ef4444;--px-font:'Plus Jakarta Sans','Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;--px-blue:#1570ef;--px-blue-d:#0f5bd0;--px-blue-bg:#e8f1fe;--px-purple:#a23ae6;--px-orange:#f59e0b;--px-ember:#e8590c;--px-green:#20b04a;--px-red:#ef4444;--px-slate:#64748b;--px-ink:#0e1116;--px-mute:#6b7280;--px-line:#e8ebf0;--px-bg:#f4f5f8;--px-r:16px;--px-sh:0 1px 2px rgba(16,24,40,.04),0 4px 14px rgba(16,24,40,.06);--px-sh-lg:0 14px 34px rgba(16,24,40,.16);
   --p:var(--px-blue);--pd:var(--px-blue-d);--ink:var(--px-ink);--mut:var(--px-mute);--line:var(--px-line);--bg:var(--px-bg);--ok:var(--px-green);--warn:var(--px-orange);--bad:var(--px-red);--aq:#2f86ff;--aq2:#4f9bff}
+
+/* ---- speed, loading feedback, plant floor tiles, embedded pages ---- */
+.wt-kpi .wt-card{--c:#2f86ff}.wt-kpi .wt-card:nth-child(2){--c:#2fc255}.wt-kpi .wt-card:nth-child(3){--c:#ffb21f}.wt-kpi .wt-card:nth-child(4){--c:#b04cf0}
+.wt-sheet{animation-duration:.12s!important;backdrop-filter:none!important}.wt-sheet>div{animation-duration:.16s!important}
+.wt-pg>*{animation:none!important}
+.pr .wv,.pr .wv2,.pr .wbub,.tk .bub,.tk .spark{animation:none!important}.pr:hover .wv{animation:wtWave 4s linear infinite!important}
+.wt-card,.wt-tile,.pr{contain:layout style}
+.wt-bar{position:fixed;left:0;top:0;height:3px;width:0;background:linear-gradient(90deg,#1570ef,#ffb020);z-index:9999;opacity:0;transition:width .4s,opacity .2s;pointer-events:none}.wt-bar.on{width:82%;opacity:1;transition:width 8s cubic-bezier(.1,.8,.3,1),opacity .1s}
+.wt-clk{position:relative;pointer-events:none;opacity:.8}.wt-clk:after{content:"";position:absolute;right:10px;top:50%;margin-top:-8px;width:16px;height:16px;border-radius:50%;border:2.5px solid rgba(21,112,239,.25);border-top-color:#1570ef;animation:wtSp .6s linear infinite}
+.wt-btn.wt-clk:after{border-color:rgba(255,255,255,.4);border-top-color:#fff}.wt-nav a.wt-clk{pointer-events:auto}.wt-nav a.wt-clk:after{right:12px}
+.wt-bar2{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+.wt-ext{position:relative;height:calc(100vh - 110px);border-radius:16px;overflow:hidden;background:#fff;border:1px solid #e8ebf0}.wt-ext iframe{width:100%;height:100%;border:0;opacity:0;transition:opacity .2s}.wt-extload{position:absolute;inset:0;display:flex;gap:10px;align-items:center;justify-content:center;color:#6b7280}
+.wt-nav .sep:nth-of-type(6){--sec:#ef4444;color:#fca5a5;margin-top:12px}
+.wt-btn:not(.sec):not(.bad){color:#fff}
