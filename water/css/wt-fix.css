@@ -44,3 +44,4 @@
 .wt-bot .wt-done label{color:#cfe5ff}
 .wt-bot .wt-sum .row,.wt-bot #avl .row{color:#fff}
 #avl .row b{font-variant-numeric:tabular-nums}
+.wt-modes button:disabled{opacity:.45;cursor:not-allowed}
