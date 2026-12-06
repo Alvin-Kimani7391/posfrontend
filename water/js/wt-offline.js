@@ -165,29 +165,45 @@
   async function warm() {
     if (isOff() || !Storage.getAccessToken()) return; const q = { branchId: branch() };
     for (const [p, x] of [['/business/profile'], ['/water/tanks', q], ['/water/products', { ...q, limit: 200 }], ['/water/materials', { ...q, limit: 200 }], ['/water/sales/catalog', q], ['/water/customers', { ...q, status: 'active', limit: 200 }], ['/water/sales/pay-context', q], ['/water/settings', q], ['/water/dashboard', q], ['/water/purification-lines', { ...q, status: 'active' }], ['/water/production', { ...q, limit: 60 }], ['/water/sales', { ...q, limit: 60 }], ['/water/finished-goods/stock', q]]) { try { await Api.get(p, x, { background: true }); } catch (e) { /* ignore */ } }
-    await kvSet('warmAt', Date.now());
+    X.warmAt = Date.now(); X.warmN = 13; await persist(); ui();
   }
 
-  /* ---------------- status pill + panel ---------------- */
+  /* ---------------- status pill + OFFLINE CENTRE (same idea as the hardware "Till offline centre") ---------------- */
+  const loginOk = () => { try { return !!(window.WTOfflineLogin && window.WTOfflineLogin.isRemembered(Storage.getUser())); } catch (e) { return false; } };
+  const ago = (t) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' d ago'; };
+  const isReady = () => !!X.warmAt && loginOk();
   function ui() {
     const top = $('.wt-top'); if (!top) return; let p = $('#wt-ofl-pill');
     if (!p) { p = document.createElement('button'); p.id = 'wt-ofl-pill'; p.type = 'button'; p.onclick = panel; const u = $('#upd'); if (u) top.insertBefore(p, u); else top.appendChild(p); }
     const off = isOff(), n = X.out.length, b = X.bad.length;
-    p.className = 'wt-ofl-pill' + (b ? ' bad' : off || n ? ' off' : ''); p.textContent = b ? b + ' need attention' : off ? 'Offline' + (n ? ' · ' + n + ' waiting' : '') : n ? (syncing ? 'Uploading ' : 'Waiting ') + n : 'Online';
+    p.className = 'wt-ofl-pill' + (b ? ' bad' : off || n || !isReady() ? ' off' : '');
+    p.textContent = b ? b + ' need attention' : off ? 'OFFLINE' + (n ? ' · ' + n + ' saved' : '') : n ? (syncing ? 'Syncing ' : '') + n + ' waiting' : !isReady() ? 'Set up offline' : 'Offline-ready';
+    p.title = 'Open the offline centre';
   }
+  const row = (ok, t, sub, btn) => `<div class="wt-ofl-row"><span style="width:22px;height:22px;border-radius:50%;display:grid;place-items:center;color:#fff;font-weight:800;background:${ok ? '#1f9d55' : '#f0a41c'}">${ok ? '&#10003;' : '!'}</span><div style="flex:1"><b style="display:block">${t}</b><span style="color:#757a88;font-size:12px">${sub}</span></div>${btn || ''}</div>`;
   function panel() {
     const old = $('.wt-ofl-card'); if (old) old.remove(); const d = document.createElement('div'); d.className = 'wt-ofl-card';
-    const need = X.out.length && !Storage.getAccessToken() && !isOff();
-    d.innerHTML = `<div><h3 style="margin:0 0 4px">${isOff() ? 'You are offline' : 'You are online'}</h3><p style="margin:0 0 10px;color:#757a88;font-size:13px">${isOff() ? 'Keep working: receive water, purify, bottle and sell. Everything uploads when the internet is back.' : 'Saved work uploads automatically.'}</p>
+    const ver = window.WTPWA && window.WTPWA.version ? window.WTPWA.version() : '', need = X.out.length && !Storage.getAccessToken() && !isOff();
+    d.innerHTML = `<div style="padding:0;overflow:auto"><div class="hwp-head"><div class="hwp-ico">&#9889;</div><div style="flex:1"><h3>Offline centre</h3><p>${isOff() ? 'No internet. This device keeps working.' : isReady() ? 'This device can keep working if the internet drops.' : 'Set up this device to work without internet.'}</p></div><button class="hwp-x" id="wcl" aria-label="Close">&times;</button></div>
+      <div style="padding:6px 20px 4px"><b style="font-size:12px;color:#757a88;letter-spacing:.06em">THIS DEVICE</b>
+      ${row(!!X.warmAt, 'Water data saved', X.warmAt ? 'Saved ' + ago(X.warmAt) + ' · ' + (X.warmN || 0) + ' lists (tanks, products, materials, customers, prices)' : 'Not saved yet. Tap Prepare this device while online.', `<button class="hwp-btn p" id="wpr" ${isOff() ? 'disabled' : ''}>${X.warmAt ? 'Refresh' : 'Prepare this device'}</button>`)}
+      ${row(loginOk(), 'Offline sign-in', loginOk() ? 'You can sign in here without internet using your password.' : 'Enter your password once (online) to allow offline sign-in on this device.', loginOk() ? '' : '<button class="hwp-btn p" id="wen">Enable</button>')}
+      <div id="wpw" style="display:none;gap:8px;padding:0 0 10px 32px"><input id="wpi" type="password" placeholder="Your password" autocomplete="current-password" style="flex:1;min-height:40px;border:1px solid #dfe2e6;border-radius:10px;padding:0 12px"><button class="hwp-btn p" id="wpg">Save</button></div><div id="wpe" style="color:#b42318;font-size:12px;padding:0 0 6px 32px"></div>
+      ${row(true, 'App version', ver ? 'Running ' + esc(ver) : 'Latest installed', '<button class="hwp-btn" id="wup">Check for update</button>')}
+      <b style="font-size:12px;color:#757a88;letter-spacing:.06em;display:block;margin-top:10px">SAVED WORK (${X.out.length} waiting)</b>
       ${need ? '<p style="background:#fff4de;padding:10px;border-radius:10px;font-size:13px">Sign in online once to upload the saved work. <a href="../login.html?online=1"><b>Sign in</b></a></p>' : ''}
-      <b>Waiting to upload (${X.out.length})</b>${X.out.map((i) => `<div class="wt-ofl-row"><b>${esc(i.label)}</b><span>${new Date(i.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span></div>`).join('') || '<div class="wt-ofl-row">Nothing waiting.</div>'}
-      ${X.bad.length ? `<p style="margin:12px 0 0"><b>Needs attention (${X.bad.length})</b></p>${X.bad.map((i, k) => `<div class="wt-ofl-row"><div style="flex:1"><b>${esc(i.label)}</b><div style="color:#b42318;font-size:12px">${esc(i.error)}</div></div><button class="hwp-btn" data-r="${k}">Retry</button><button class="hwp-btn" data-x="${k}">Discard</button></div>`).join('')}` : ''}
-      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="hwp-btn p" id="wsy" ${isOff() || !X.out.length ? 'disabled' : ''}>Upload now</button><button class="hwp-btn" id="wcl">Close</button></div></div>`;
-    document.body.appendChild(d); d.onclick = (e) => { if (e.target === d) d.remove(); }; $('#wcl').onclick = () => d.remove(); $('#wsy').onclick = () => { d.remove(); sync(); };
+      ${X.out.map((i) => `<div class="wt-ofl-row"><b>${esc(i.label)}</b><span>${new Date(i.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span></div>`).join('') || '<div class="wt-ofl-row" style="color:#757a88">Nothing waiting. Everything is uploaded.</div>'}
+      ${X.bad.length ? `<b style="font-size:12px;color:#b42318;letter-spacing:.06em;display:block;margin-top:10px">NEEDS ATTENTION (${X.bad.length})</b>${X.bad.map((i, k) => `<div class="wt-ofl-row"><div style="flex:1"><b>${esc(i.label)}</b><div style="color:#b42318;font-size:12px">${esc(i.error)}</div></div><button class="hwp-btn" data-r="${k}">Retry</button><button class="hwp-btn" data-x="${k}">Discard</button></div>`).join('')}` : ''}</div>
+      <div class="hwp-foot"><button class="hwp-btn p" id="wsy" ${isOff() || !X.out.length ? 'disabled' : ''}>Upload now</button><button class="hwp-btn" id="wcl2">Close</button></div></div>`;
+    document.body.appendChild(d); d.onclick = (e) => { if (e.target === d) d.remove(); }; $('#wcl').onclick = $('#wcl2').onclick = () => d.remove(); $('#wsy').onclick = () => { d.remove(); sync(); };
+    $('#wpr').onclick = async (e) => { e.currentTarget.disabled = true; e.currentTarget.innerHTML = '<span class="hwp-spin"></span> Saving...'; await warm(); panel(); toast('This device is ready for offline work.'); };
+    $('#wup').onclick = () => { if (window.WTPWA && window.WTPWA.check) { window.WTPWA.check(); toast('Checking for updates...', 'info'); } };
+    const en = $('#wen'); if (en) en.onclick = () => { $('#wpw').style.display = 'flex'; $('#wpi').focus(); };
+    const sv = $('#wpg'); if (sv) sv.onclick = async () => { const u = Storage.getUser() || {}; sv.disabled = true; try { if (!window.WTOfflineLogin) throw new Error('Reload the page and try again.'); await window.WTOfflineLogin.enable(u.email || u.phone || '', $('#wpi').value); toast('Offline sign-in is on for this device.'); panel(); ui(); } catch (e) { $('#wpe').textContent = (e && e.message) || 'Wrong password'; sv.disabled = false; } };
     d.querySelectorAll('[data-r]').forEach((b) => b.onclick = async () => { const it = X.bad.splice(+b.dataset.r, 1)[0]; delete it.error; X.out.push(it); await persist(); d.remove(); sync(); ui(); });
     d.querySelectorAll('[data-x]').forEach((b) => b.onclick = async () => { if (!confirm('Discard this record? It will not be uploaded.')) return; X.bad.splice(+b.dataset.x, 1); await persist(); d.remove(); ui(); });
   }
 
-  window.WTOffline = { status: () => ({ offline: isOff(), waiting: X.out.length, attention: X.bad.length }), sync, warm, pending: () => X.out.slice() };
+  window.WTOffline = { status: () => ({ offline: isOff(), waiting: X.out.length, attention: X.bad.length, ready: isReady() }), panel, sync, warm, pending: () => X.out.slice() };
   ready.then(() => { ui(); setInterval(ui, 1500); setTimeout(() => { warm(); sync(); }, 2500); setInterval(() => { sync(); }, 30000); setInterval(warm, 10 * 60 * 1000); if (window.Connectivity) window.Connectivity.onChange((on) => { ui(); if (on) { setTimeout(sync, 600); setTimeout(warm, 4000); } }); });
 })(window, document);

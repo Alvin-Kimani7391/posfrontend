@@ -30,7 +30,7 @@
     S.branch = Storage.getActiveBranchId() || (S.user && (S.user.branchId || (S.user.branchIds || [])[0]));
     if (!S.branch) { try { const { data } = await Api.get('/branches'); const b = list(data.branches || data)[0]; S.branch = b && b._id; Storage.setActiveBranchId(S.branch); } catch (e) { /* ignore */ } }
     /* make sure every page module is loaded even if index.html is an older copy (no stale-cache problems) */
-    for (const [f, ok] of [['js/wt-ops.js', () => window.WT.ops], ['js/wt-sales.js', () => V.sell], ['js/wt-extra.js', () => V.recipes], ['js/wt-hub.js', () => V.catalog], ['js/wt-v2.js', () => window.WT._v2]]) {
+    for (const [f, ok] of [['js/wt-ops.js', () => window.WT.ops], ['js/wt-sales.js', () => V.sell], ['js/wt-extra.js', () => V.recipes], ['js/wt-hub.js', () => V.catalog], ['js/wt-v2.js', () => window.WT._v2], ['js/wt-reports.js', () => window.WT._rep2], ['js/wt-more.js', () => V.stock], ['js/wt-pwa.js', () => window.WTPWA], ['js/wt-offline.js', () => window.WTOffline]]) {
       if (ok()) continue; await new Promise((res) => { const s = document.createElement('script'); s.src = f + '?v=' + Date.now(); s.onload = s.onerror = res; document.head.appendChild(s); });
     }
     shell(); window.addEventListener('hashchange', route);

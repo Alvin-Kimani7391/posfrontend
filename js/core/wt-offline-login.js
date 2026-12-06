@@ -28,6 +28,12 @@
     } catch (e) { /* never block a sign-in */ }
   }
   const canOffline = () => read().length > 0;
+  const isRemembered = (user) => read().some((r) => r.uid === idOf(user));
+  /** from the water Offline centre (online): confirm the password with the server, then keep the salted check on this device */
+  async function enable(identifier, password) {
+    const { data } = await window.Api.post('/auth/login', { identifier: String(identifier).trim(), password });
+    pending = { id: norm(identifier), pw: password }; await remember(data, 'water/index.html'); return isRemembered(data.user);
+  }
   async function signIn(identifier, password) {
     const all = read(), rec = all.find((r) => r.id === norm(identifier) || norm(r.user && r.user.email) === norm(identifier) || norm(r.user && r.user.phone) === norm(identifier));
     if (!rec) throw new Error('This account was not signed in on this device while online. Connect once and sign in.');
@@ -51,6 +57,6 @@
     };
     show(); window.Connectivity.onChange(show);
   }
-  window.WTOfflineLogin = { remember, signIn, canOffline, mount };
+  window.WTOfflineLogin = { remember, signIn, canOffline, isRemembered, enable, mount };
   document.addEventListener('DOMContentLoaded', () => setTimeout(mount, 400));
 })(window);
