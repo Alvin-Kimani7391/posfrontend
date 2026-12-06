@@ -45,3 +45,16 @@
 .wt-bot .wt-sum .row,.wt-bot #avl .row{color:#fff}
 #avl .row b{font-variant-numeric:tabular-nums}
 .wt-modes button:disabled{opacity:.45;cursor:not-allowed}
+/* bottling finish screen: every word readable on the dark blue */
+.wt-bot,.wt-bot .bx,.wt-bot .wt-done,.wt-bot .wt-done *{color:#fff}
+.wt-bot .wt-done h2{color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.4)}
+.wt-bot .wt-done p{color:#e6f1ff;font-size:15px}
+.wt-bot .wt-done label,.wt-bot .wt-f label{color:#fff;font-weight:700;font-size:14px}
+.wt-bot .wt-done input,.wt-bot .wt-done select{background:#fff;color:#0a2540;border:2px solid #9cc4ff;font-weight:700}
+.wt-bot .wt-done input::placeholder{color:#64748b}
+.wt-bot .wt-done select option{color:#0a2540}
+.wt-bot .wt-qc,.wt-bot .wt-qc summary,.wt-bot .wt-qc span{color:#fff}
+.wt-bot .wt-done .wt-btn,.wt-bot .wt-dbtn .wt-btn{color:#0a2540}
+.wt-bot .wt-done .wt-btn.aq,.wt-bot .wt-dbtn .wt-btn.aq{color:#04210f}
+.wt-bot .wt-dbtn #cl{color:#fff}
+.wt-bot .wt-done .wt-btn svg{color:inherit}
