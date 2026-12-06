@@ -1,0 +1,37 @@
+/* Six Star Water: cart Single/Wholesale picker + Reports page (same look as reports.html) */
+.wt-ln2{align-items:flex-start}
+.wt-modes{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:8px 0 2px}
+.wt-modes button{display:flex;flex-direction:column;align-items:flex-start;gap:1px;text-align:left;border:1.5px solid var(--line,#e8ebf0);background:#fafbfc;border-radius:12px;padding:8px 10px;cursor:pointer;font:inherit;min-height:46px}
+.wt-modes button span{font-size:11.5px;font-weight:600;color:var(--mut,#667085)}
+.wt-modes button b{font-size:14px}
+.wt-modes button.on{border-color:var(--p,#1570ef);background:var(--px-blue-bg,#eff6ff);box-shadow:0 0 0 1px var(--p,#1570ef) inset}
+.wt-modes button.on span{color:var(--pd,#1d4ed8)}
+.wt-lines{max-height:46vh}
+.wt-ln2 .wt-step{margin-top:2px}
+.rp2 .page-header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:var(--space-4,16px)}
+.rp2 .page-header h1{font-size:22px;margin:0}.rp2 .page-header p{margin:4px 0 0;color:var(--color-text-secondary,#667085);font-size:14px}
+.rp2 .page-actions{display:flex;gap:8px;flex-wrap:wrap}
+.rp2 .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;padding:0 16px;border-radius:10px;border:1px solid var(--color-border-strong,#d0d5dd);background:var(--color-surface,#fff);font:600 14px inherit;cursor:pointer;color:inherit;text-decoration:none}
+.rp2 .btn:disabled{opacity:.5;cursor:not-allowed}.rp2 .btn-sm{min-height:34px;padding:0 12px}
+.rp2 .card{background:var(--color-surface,#fff);border:1px solid var(--color-border,#e8ebf0);border-radius:16px;margin-bottom:var(--space-4,16px)}
+.rp2 .filter-bar.card{padding:12px 16px}
+.rp2 .tabs{display:flex;gap:6px;overflow-x:auto;border-bottom:1px solid var(--color-border,#e8ebf0);scrollbar-width:none}
+.rp2 .tabs::-webkit-scrollbar{display:none}
+.rp2 .tab-btn{border:0;background:none;padding:10px 14px;font:600 14px inherit;color:var(--color-text-secondary,#667085);cursor:pointer;white-space:nowrap;border-bottom:2px solid transparent}
+.rp2 .tab-btn.active{color:var(--color-primary,#1570ef);border-bottom-color:var(--color-primary,#1570ef)}
+.rp2 .report-meta{margin:10px 0 14px;color:var(--color-text-secondary,#667085);font-size:13px}
+.rp2 .chart-grid{display:grid;gap:var(--space-4,16px);margin-bottom:var(--space-4,16px);grid-template-columns:minmax(0,1fr)}
+@media(min-width:1000px){.rp2 .chart-grid.g-2-1{grid-template-columns:minmax(0,1.6fr) minmax(0,1fr)}.rp2 .chart-grid.g-1-2{grid-template-columns:minmax(0,1fr) minmax(0,1.6fr)}.rp2 .chart-grid.g-1-1{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.rp2 .chart-grid>.card{margin-bottom:0}
+.rp2 .table-wrap{overflow-x:auto}
+.rp2 .text-pos{color:#16a34a}.rp2 .text-neg{color:#dc2626}
+.rp2 .footnote{font-size:12.5px;color:var(--color-text-secondary,#667085);margin:12px 2px}
+.rp2 .skeleton{background:linear-gradient(90deg,#eef0f4,#f7f8fa,#eef0f4);background-size:200% 100%;border-radius:8px;animation:wtsk 1.2s infinite}
+@keyframes wtsk{to{background-position:-200% 0}}
+@media print{.rp2 .filter-bar,.rp2 .tabs,.rp2 .page-actions{display:none}}
+.wt-ln2{flex-wrap:wrap;align-items:center}
+.wt-ln2 .wt-ln-n{flex:1;min-width:0;order:1}
+.wt-ln2 .wt-step{order:2}.wt-ln2 .wt-lt{order:3;min-width:84px;text-align:right}
+.wt-ln2 .wt-modes{order:4;flex:0 0 100%}
+.wt-ln2 .mut.sm{order:5;flex:0 0 100%}
+.rp2 .chart-grid{align-items:start}
