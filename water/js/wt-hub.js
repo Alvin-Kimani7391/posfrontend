@@ -26,7 +26,7 @@
   const H = { tab: 'products', q: '' };
   V.catalog = async (pg) => {
     const sub = location.hash.split('/')[2]; if (['products', 'materials', 'recipes'].includes(sub)) H.tab = sub;
-    const [ps, ms] = await Promise.all([getProducts(), getMats()]);
+    let [ps, ms] = await Promise.all([getProducts(), getMats()]);
     const noRec = ps.filter((p) => !p.hasActiveRecipe && p.status !== 'discontinued').length, low = ms.filter((m) => m.stockState && m.stockState !== 'OK').length;
     let tip;
     if (!ms.length) tip = ['Start here: add the things you use to make one bottle (empty bottles, caps, labels).', 'materials', 'Add materials'];
@@ -43,6 +43,7 @@
       const hb = $('#hb', pg);
       if (H.tab === 'materials') { hb.innerHTML = ''; hb.dataset.inner = '1'; if (window.WT.materialsView) await window.WT.materialsView(hb, again); else await origMat(hb); hb.insertAdjacentHTML('beforeend', `<div class="wt-next"><button class="wt-btn aq" id="tr">${IC('flask', 18)} Next: set recipes &rarr;</button></div>`); $('#tr', hb).onclick = () => show('recipes'); return; }
       if (H.tab === 'recipes') return recipesTab(hb, ps, again);
+      if (H.arch) { try { ps = list((await Api.get('/water/products', { ...qs(), status: 'archived', limit: 200 })).data.products || []); } catch (e) { ps = []; } }
       productsTab(hb, ps, again);
     }
     await body();
@@ -52,11 +53,15 @@
     const card = (p) => { const cp = cartonPriceOf(p); return `<div class="pr hp" data-id="${p.id}"><div class="im">${A.productImg(p)}</div><div class="bd"><div class="hpt"><b>${E(p.name)}</b><span class="chip ${p.status === 'active' ? 'ok' : ''}">${E(p.status)}</span></div><div class="mut sm">${PK[p.packagingType] || p.packagingType} · ${fmt(p.volumeLitres, 3)} L${p.sku ? ' · ' + E(p.sku) : ''}</div>
       <div class="hpz"><div><small>1 bottle</small><span class="pz">${p.sellingPrice ? money(p.sellingPrice) : 'not set'}</span></div>${p.defaultCartonSize ? `<div><small>Carton of ${p.defaultCartonSize}</small><span class="pz">${cp ? money(cp) : 'not set'}</span></div>` : ''}</div>
       ${p.sellingPrice ? '' : '<span class="chip warn">Set a price</span> '}${p.hasActiveRecipe ? '' : '<span class="chip warn">No recipe yet</span>'}
-      <div class="hbtns"><button class="wt-btn ${p.hasActiveRecipe ? 'sec' : ''}" data-r>${IC('flask', 16)} ${p.hasActiveRecipe ? 'Recipe' : 'Set recipe'}</button><button class="wt-btn sec" data-e>${IC('sliders', 16)} Edit</button></div></div></div>`; };
-    hb.innerHTML = `<div class="wt-hbar"><input id="hq" placeholder="Search product..." value="${E(H.q)}"><button class="wt-btn aq" id="np">${IC('plus', 18, 2.4)} New product</button></div><div class="wt-grid" id="hg" style="grid-template-columns:repeat(auto-fill,minmax(250px,1fr))"></div>`;
+      <div class="hbtns"><button class="wt-btn ${p.hasActiveRecipe ? 'sec' : ''}" data-r>${IC('flask', 16)} ${p.hasActiveRecipe ? 'Recipe' : 'Set recipe'}</button><button class="wt-btn sec" data-e>${IC('sliders', 16)} Edit</button></div>
+      <div class="hbtns" style="margin-top:6px"><button class="wt-btn sec" data-mv>${IC('swap', 16)} Stock movements</button>${p.status === 'archived' ? `<button class="wt-btn" data-ar="active">${IC('checkc', 16)} Restore</button>` : `<button class="wt-btn sec" data-ar="archived">${IC('box', 16)} Archive</button>`}</div></div></div>`; };
+    hb.innerHTML = `<div class="wt-hbar"><input id="hq" placeholder="Search product..." value="${E(H.q)}"><button class="wt-btn sec" id="sa">${H.arch ? 'Show active products' : 'Show archived'}</button><button class="wt-btn aq" id="np">${IC('plus', 18, 2.4)} New product</button></div><div class="wt-grid" id="hg" style="grid-template-columns:repeat(auto-fill,minmax(250px,1fr))"></div>`;
     const draw = () => { const sh = ps.filter((p) => !H.q || (p.name + ' ' + (p.sku || '')).toLowerCase().includes(H.q)); $('#hg', hb).innerHTML = sh.length ? sh.map(card).join('') : empty('bottle', 'No products yet', 'Tap New product. Set the price of one bottle and the price of a carton in the same window.');
-      hb.querySelectorAll('.hp').forEach((c) => { const p = ps.find((x) => x.id === c.dataset.id); c.onclick = () => productSheet(p, null, again); $('[data-r]', c).onclick = (e) => { e.stopPropagation(); productSheet(p, 'recipe', again); }; $('[data-e]', c).onclick = (e) => { e.stopPropagation(); productSheet(p, null, again); }; }); };
-    $('#hq', hb).oninput = (e) => { H.q = e.target.value.toLowerCase(); draw(); }; $('#np', hb).onclick = () => productSheet(null, null, again); draw();
+      hb.querySelectorAll('.hp').forEach((c) => { const p = ps.find((x) => x.id === c.dataset.id); c.onclick = () => productSheet(p, null, again);
+        $('[data-mv]', c).onclick = (e) => { e.stopPropagation(); if (window.WT.stockSheet) window.WT.stockSheet({ kind: 'products', id: p.id, name: p.name }); };
+        $('[data-ar]', c).onclick = (e) => { e.stopPropagation(); const to = e.currentTarget.dataset.ar; if (to === 'archived' && !confirm('Archive ' + p.name + '?\n\nIt disappears from Sales, Bottling and this list. Stock history and past sales are kept. Restore it any time from "Show archived".')) return; run(e.currentTarget, async () => { await Api.put('/water/products/' + p.id, { status: to }); toast.ok(p.name + (to === 'archived' ? ' archived' : ' restored')); again(); }); };
+        $('[data-r]', c).onclick = (e) => { e.stopPropagation(); productSheet(p, 'recipe', again); }; $('[data-e]', c).onclick = (e) => { e.stopPropagation(); productSheet(p, null, again); }; }); };
+    $('#sa', hb).onclick = () => { H.arch = !H.arch; again(); }; $('#hq', hb).oninput = (e) => { H.q = e.target.value.toLowerCase(); draw(); }; $('#np', hb).onclick = () => productSheet(null, null, again); draw();
   }
 
   async function recipesTab(hb, ps, again) {

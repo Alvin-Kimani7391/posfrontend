@@ -227,6 +227,7 @@
     try {
       page = window.WelcomeSplash ? await window.WelcomeSplash.play(data.user, lookup) : await lookup();
     } catch { /* keep the retail dashboard */ }
+    if (window.WTOfflineLogin) { try { await window.WTOfflineLogin.remember(data, page); } catch { /* ignore */ } } // water accounts can sign in offline later
     window.location.replace(page); // replace, so Back never returns to the login / welcome screen
   }
 

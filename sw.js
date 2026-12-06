@@ -4,10 +4,15 @@
  * Cross-origin: only well-known CDNs (icons/fonts/scanner lib), stale-while-revalidate.
  * Place in the SAME folder as dashboard.html (the site root). Bump VERSION on every deploy.
  */
-const VERSION = 'v6.5.0-shop-apps';
+const VERSION = 'v6.6.0-water-offline';
 /** What changed in this release. The page shows these lines in the update prompt and again once, after the update is applied.
  *  Edit this list togethser with VERSION on every deploy. */
 const NOTES = [
+  'Six Star Water now works offline: sign in, receive water, purify, bottle and sell without internet; everything uploads when the internet is back',
+  'Water: new Stock movements page (bottled products, raw materials and water in tanks, in and out with balances)',
+  'Water: Reports now has an All sales tab with search, filters, totals and full sale details',
+  'Water: archive bottle products you no longer sell (and restore them any time)',
+  'Fixed: selling a carton no longer fails with "Payments must equal the sale total"',
   'The installed app now carries your shop name; older installs are asked to reinstall once',
   'Inventory and Products now work offline: view stock, receive and adjust stock, and it uploads when the internet returns',
   'Fixed: the app no longer wrongly says you are offline when your internet is working',
@@ -39,6 +44,7 @@ const CDN_HOSTS = /^(cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net|unpkg\.com|fonts\
 // Missing files are skipped (all
 // Settled), so listing a file that does not exist is harmless.
 const PRECACHE = [
+  'water/', 'water/index.html', 'water/manifest.webmanifest', 'water/css/wt-fix.css', 'water/css/wt-hub.css', 'water/css/wt-offline.css', 'water/css/wt-v2.css', 'water/css/wt.css', 'water/js/wt-app.js', 'water/js/wt-art.js', 'water/js/wt-extra.js', 'water/js/wt-fix.js', 'water/js/wt-hub.js', 'water/js/wt-icons.js', 'water/js/wt-more.js', 'water/js/wt-offline.js', 'water/js/wt-ops.js', 'water/js/wt-pages.js', 'water/js/wt-pwa.js', 'water/js/wt-reports.js', 'water/js/wt-sales.js', 'water/js/wt-v2.js', 'js/core/wt-offline-login.js', 'js/core/report-tools.js', 'js/core/receipt-view.js', 'js/core/charts.js', 'login.html',
   'js/pages/hx-settings.js', 'js/pages/wholesale-reports.js', 'js/core/welcome-splash.js', 'js/pages/hx-operations.js', 'js/pages/payables.js', 'js/pages/reports-allsales.js', 'js/pages/wholesale.js', 'js/pages/warehouses.js', 'js/pages/billing.js', 'js/pages/wholesale-sales.js', 'js/pages/crm-compat.js', 'js/pages/crm.js',
   'js/core/barcode-guard.js', 'js/core/unit-conversion-kit.js', 'js/pages/purchase-returns.js', 'js/pages/add-product-guard.js', 'js/pages/sales-stockfix.js', 'js/pages/inventory-offline.js',
   'css/mobile-app.css', 'js/core/mobile-tables.js',
@@ -267,7 +273,7 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.endsWith('/manifest.webmanifest') && (url.searchParams.get('n') || url.searchParams.get('s'))) { event.respondWith(shopManifest(url.searchParams.get('n') || '', url.searchParams.get('s') || '')); return; }
   if (url.pathname.endsWith('/sw.js')) return;
 
-  if (req.mode === 'navigate') { event.respondWith(fastLocal(event, true, url.pathname.startsWith('/hardware') ? 'hardware/index.html' : '')); return; }
+  if (req.mode === 'navigate') { event.respondWith(fastLocal(event, true, url.pathname.startsWith('/hardware') ? 'hardware/index.html' : url.pathname.startsWith('/water') ? 'water/index.html' : '')); return; }
   if (/\.(?:png|jpg|jpeg|gif|webp|svg|ico|woff2?|ttf)$/i.test(url.pathname)) { event.respondWith(cacheFirst(event)); return; }
   event.respondWith(fastLocal(event, false));
 });

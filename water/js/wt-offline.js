@@ -1,0 +1,193 @@
+/**
+ * wt-offline.js - Six Star Water works WITHOUT internet, then syncs (same promise as the hardware till).
+ *  Offline you can: sign in (js/core/wt-offline-login.js), receive water, transfer, purify, bottle (whole batch), add bottles to stock, sell (refill + bottled; cash / bank / credit), add expenses.
+ *  1. SAVED COPY  every page of data the app reads is kept on this device (IndexedDB) and refreshed while online.
+ *  2. OFFLINE WORK each action is checked on the device, shown at once (tank levels, stock, receipts) and put in an ORDERED outbox with its own idempotency key + real time.
+ *                 Bottling steps stay linked through temporary ids (tmp_...).
+ *  3. SYNC        when the internet is back the outbox is sent in order. The server re-checks everything; anything refused stays under "Needs attention" (Retry / Discard). A sale is never recorded twice.
+ *  Offline M-Pesa STK is not possible (use cash, bank, credit, or a till code you already have).   window.WTOffline: status() / sync() / warm() / pending()
+ */
+(function (window, document) {
+  'use strict';
+  const Api = window.Api, Storage = window.Storage; if (!Api || window.WTOffline) return;
+  const origGet = Api.get, origPost = Api.post, ApiError = Api.ApiError;
+  const $ = (s) => document.querySelector(s);
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const r2 = (n) => Math.round((+n || 0) * 100) / 100, r3 = (n) => Math.round((+n || 0) * 1000) / 1000;
+  const clone = (v) => { try { return JSON.parse(JSON.stringify(v)); } catch (e) { return v; } };
+  const isOff = () => { try { return window.Connectivity ? !window.Connectivity.isOnline() : !navigator.onLine; } catch (e) { return false; } };
+  const net = (e) => !!e && (e.code === 'NETWORK_ERROR' || (!e.status && e.name !== 'ApiError'));
+  const branch = () => (Storage.getActiveBranchId && Storage.getActiveBranchId()) || '';
+  const toast = (m, t) => { try { window.UI.toast[t || 'success'](m); } catch (e) { /* ignore */ } };
+  const bad = (m) => new ApiError(m, { code: 'OFFLINE_CHECK', status: 400 });
+
+  /* ---------------- tiny IndexedDB key-value store ---------------- */
+  let dbp; const db = () => dbp || (dbp = new Promise((res, rej) => { const r = indexedDB.open('wt-offline', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }));
+  const kvGet = (k) => db().then((d) => new Promise((res) => { const q = d.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => res(undefined); })).catch(() => undefined);
+  const kvSet = (k, v) => db().then((d) => new Promise((res) => { const t = d.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = () => res(true); t.onerror = () => res(false); })).catch(() => false);
+
+  const fresh = () => ({ tank: {}, stock: {}, batches: {}, sales: [], n: 0 });
+  let X = { out: [], bad: [], L: fresh(), kind: {}, idmap: {} };
+  const ready = kvGet('state').then((s) => { if (s) X = Object.assign(X, s); }).catch(() => {});
+  const persist = () => kvSet('state', X);
+  const sig = (path, q) => path + '?' + JSON.stringify(Object.keys(q || {}).sort().map((k) => [k, q[k]]));
+  const tmp = (p) => { X.L.n += 1; return 'tmp_' + p + Date.now().toString(36) + X.L.n; };
+
+  /* ---------------- local effects (shown immediately) ---------------- */
+  const tankDelta = (id, d) => { X.L.tank[id] = r3((X.L.tank[id] || 0) + d); };
+  const stockDelta = (pid, loc, u) => { const s = (X.L.stock[pid] = X.L.stock[pid] || {}); s[loc] = (s[loc] || 0) + u; };
+  async function cachedData(path) { const c = await kvGet('p:' + path); return c ? overlay(path, clone(c)) : null; }
+  const tanksNow = async () => { const c = await cachedData('/water/tanks'); return (c && c.data && c.data.tanks) || []; };
+  const catalogNow = async () => { const c = await cachedData('/water/sales/catalog'); return (c && c.data) || { products: [], refillSizes: [] }; };
+
+  function overlay(path, r) {
+    if (!r || !r.data || !(X.out.length || Object.keys(X.L.batches).length)) return r; const L = X.L, d = r.data;
+    if (path === '/water/tanks' || path === '/water/dashboard') {
+      const arr = d.tanks || (d.dashboard && d.dashboard.tanks);
+      if (Array.isArray(arr)) arr.forEach((t) => { X.kind[t.id] = t.kind; const x = L.tank[t.id]; if (x) { t.currentLitres = r3((t.currentLitres || 0) + x); if (t.availableLitres != null) t.availableLitres = r3(t.availableLitres + x); if (t.freeLitres != null) t.freeLitres = r3(t.freeLitres - x); } });
+    }
+    if (path === '/water/sales/catalog') {
+      let pl = 0; Object.keys(L.tank).forEach((id) => { if (X.kind[id] === 'PURIFIED') pl += L.tank[id]; });
+      if (d.purifiedAvailableLitres != null) d.purifiedAvailableLitres = Math.max(0, r3(d.purifiedAvailableLitres + pl));
+      (d.products || []).forEach((p) => { const s = L.stock[p.id]; if (s) p.shopFloorUnits = Math.max(0, (p.shopFloorUnits || 0) + (s.SHOP_FLOOR || 0)); });
+    }
+    if (path === '/water/sales') { const a = d.items || d.sales; if (Array.isArray(a) && L.sales.length) a.unshift.apply(a, clone(L.sales)); }
+    if (path === '/water/production') { const a = d.items || d.batches; const loc = Object.values(L.batches).filter((b) => /^tmp_/.test(b.id)); if (Array.isArray(a) && loc.length) a.unshift.apply(a, clone(loc)); }
+    const m = /^\/water\/production\/([a-f0-9]{24})$/.exec(path); if (m && d.batch && L.batches[m[1]]) Object.assign(d.batch, clone(L.batches[m[1]]));
+    return r;
+  }
+  function localGet(path) {
+    let m = /^\/water\/production\/(tmp_\w+)$/.exec(path); if (m && X.L.batches[m[1]]) return { success: true, data: { batch: clone(X.L.batches[m[1]]) } };
+    m = /^\/water\/sales\/(tmp_\w+)$/.exec(path); if (m) { const s = X.L.sales.find((x) => x.id === m[1]); if (s) return { success: true, data: { sale: clone(s) } }; }
+    return null;
+  }
+
+  /* ---------------- reads: always keep a saved copy ---------------- */
+  Api.get = async function (path, query, opts) {
+    if (!/^\/(water|business|branches)/.test(path)) return origGet(path, query, opts);
+    await ready; const lg = localGet(path); if (lg) return lg;
+    const key = sig(path, query);
+    if (!isOff()) { try { const r = await origGet(path, query, opts); if (r && r.success !== false) { kvSet('g:' + key, r); kvSet('p:' + path, r); } return overlay(path, r); } catch (e) { if (!net(e)) throw e; } }
+    const c = (await kvGet('g:' + key)) || (await kvGet('p:' + path));
+    if (!c) throw new ApiError('This page was not opened on this device while online yet, so it has no saved copy. Connect once and open it.', { code: 'OFFLINE_NO_COPY' });
+    return overlay(path, clone(c));
+  };
+
+  /* ---------------- writes: send now, or keep in the outbox ---------------- */
+  const EM = [[/^\/water\/receipts$/, 'receipt'], [/^\/water\/transfers$/, 'transfer'], [/^\/water\/purifications$/, 'purify'], [/^\/water\/production$/, 'bnew'], [/^\/water\/production\/([^/]+)\/(approve|start|record|inspect)$/, 'bstep'], [/^\/water\/finished-goods\/(receipts|transfers|adjustments)$/, 'fg'], [/^\/water\/sales$/, 'sale'], [/^\/water\/expenses$/, 'exp']];
+  Api.post = async function (path, body, opts) {
+    const m = EM.find((e) => e[0].test(path)); if (!m) return origPost(path, body, opts);
+    await ready; const linked = /tmp_/.test(path + JSON.stringify(body || {}));
+    if (!X.out.length && !isOff() && !linked) { try { return await origPost(path, body, opts); } catch (e) { if (!net(e)) throw e; } }
+    const b = clone(body || {}), key = (opts && opts.idempotencyKey) || Api.newIdempotencyKey(), at = new Date().toISOString();
+    const data = await apply(m[1], path, b, at); if (m[1] === 'sale') b.soldAt = at;
+    X.out.push({ id: tmp('q'), path, body: b, key, kind: m[1], at, tmpId: m[1] === 'bnew' ? data.batch.id : undefined, label: describe(m[1], path, b, data) });
+    await persist(); ui(); if (!isOff()) setTimeout(sync, 300);
+    return { success: true, message: 'Saved on this device. It uploads when the internet is back.', data, offline: true };
+  };
+
+  async function product(id) { const c = await cachedData('/water/products'); const a = (c && c.data && (c.data.products || c.data.items)) || []; return a.find((p) => p.id === id) || {}; }
+  async function apply(kind, path, b, at) {
+    const L = X.L;
+    if (kind === 'receipt') { const net = r3((+b.deliveredLitres || 0) - (+b.deliveryLossLitres || 0)); if (!(net > 0)) throw bad('Enter the litres received.'); tankDelta(b.tankId, net); return { receipt: { id: tmp('r'), status: 'POSTED' } }; }
+    if (kind === 'transfer' || kind === 'purify') {
+      const from = b.fromTankId, to = b.toTankId, out = kind === 'transfer' ? +b.litres : +b.inputLitres, inn = kind === 'transfer' ? +b.litres : +b.actualOutputLitres;
+      const ts = await tanksNow(), f = ts.find((t) => t.id === from); if (f && out > (f.availableLitres != null ? f.availableLitres : f.currentLitres) + 0.001) throw bad(f.name + ' holds only ' + r3(f.currentLitres) + ' L (including work not yet uploaded).');
+      tankDelta(from, -out); tankDelta(to, inn); return kind === 'transfer' ? { transfer: { id: tmp('t') } } : { purification: { id: tmp('p'), status: 'COMPLETED' } };
+    }
+    if (kind === 'bnew') { const p = await product(b.productId); const id = tmp('b'); L.batches[id] = { id, batchNo: 'OFFLINE-' + String(L.n).padStart(3, '0'), status: 'DRAFT', plannedUnits: +b.plannedUnits, tankId: b.tankId, product: { id: b.productId, name: p.name || 'Product', volumeLitres: p.volumeLitres || 0.5 }, awaitingTransferUnits: 0, qualityRequirements: p.qualityRequirements || [], createdAt: at, offline: true }; return { batch: clone(L.batches[id]) }; }
+    if (kind === 'bstep') {
+      const mm = EM[4][0].exec(path), id = mm[1], step = mm[2]; let bt = L.batches[id];
+      if (!bt) { const c = await kvGet('p:/water/production/' + id); bt = Object.assign({ id }, (c && c.data && c.data.batch) || {}); }
+      if (step === 'approve') bt.status = 'APPROVED'; else if (step === 'start') bt.status = 'IN_PROGRESS';
+      else if (step === 'record') { const u = +b.startedUnits || bt.plannedUnits; bt.status = 'INSPECTION'; bt.consumption = { startedUnits: u }; if (bt.tankId) tankDelta(bt.tankId, -r3(u * ((bt.product && bt.product.volumeLitres) || 0))); }
+      else { const a = +b.acceptedUnits || 0; bt.status = 'COMPLETED'; bt.awaitingTransferUnits = a; bt.inspection = { acceptedUnits: a, rejectedUnits: +b.rejectedUnits || 0 }; }
+      L.batches[id] = bt; return { batch: clone(bt) };
+    }
+    if (kind === 'fg') {
+      const what = EM[5][0].exec(path)[1];
+      if (what === 'receipts') { const bt = L.batches[b.batchId]; let pid = bt && bt.product && bt.product.id; if (!pid) { const c = await kvGet('p:/water/production/' + b.batchId); pid = c && c.data && c.data.batch && c.data.batch.product && c.data.batch.product.id; } if (pid) stockDelta(pid, b.location || 'SHOP_FLOOR', +b.units); if (bt) bt.awaitingTransferUnits = 0; return { receipt: { id: tmp('f') } }; }
+      if (what === 'transfers') { const u = (+b.units || 0) + (+b.cartons || 0) * (await cartonSize(b.productId)); stockDelta(b.productId, b.fromLocation, -u); stockDelta(b.productId, b.toLocation, u); return { transfer: { id: tmp('f') } }; }
+      const inn = ['FOUND', 'CUSTOMER_RETURN'].includes(b.category); stockDelta(b.productId, b.location, inn ? +b.units : -b.units); return { adjustment: { id: tmp('f') } };
+    }
+    if (kind === 'sale') return { sale: await offlineSale(b, at) };
+    return { expense: { id: tmp('e'), status: 'POSTED' } };
+  }
+  async function cartonSize(pid) { const cat = await catalogNow(), p = (cat.products || []).find((x) => x.id === pid) || {}; const c = (p.cartons || p.cartonSizes || [])[0]; return (c && (c.size || c.quantity)) || 1; }
+  async function offlineSale(b, at) {
+    const cat = await catalogNow(), L = X.L; let wholesale = false;
+    if (b.customerId) { const c = await cachedData('/water/customers'); const a = (c && c.data && (c.data.customers || c.data.items)) || []; const cu = a.find((x) => x.id === b.customerId); wholesale = !!(cu && cu.priceLevel === 'WHOLESALE'); }
+    const lines = [], dl = []; let litres = 0, short = '';
+    for (const l of b.lines) {
+      if (l.kind === 'REFILL') { const s = (cat.refillSizes || []).find((x) => x.id === l.refillSizeId) || {}, u = wholesale && s.wholesalePrice > 0 ? s.wholesalePrice : s.price || 0, lt = (s.volumeLitres || 0) * l.quantity; litres += lt; lines.push({ id: tmp('l'), kind: 'REFILL', name: s.label || 'Refill', quantity: l.quantity, litres: lt, unitPrice: u, discount: 0, total: r2(u * l.quantity) }); }
+      else { const p = (cat.products || []).find((x) => x.id === l.productId) || {}, cs = l.cartons ? ((p.cartons || p.cartonSizes || []).find((c) => c.id === l.cartonId || c.isDefault) || (p.cartons || p.cartonSizes || [])[0] || {}).size || 1 : 1; const units = (l.units || 0) + (l.cartons || 0) * cs; if (units > (p.shopFloorUnits || 0)) short = (p.name || 'Product') + ': only ' + (p.shopFloorUnits || 0) + ' in the shop (including work not yet uploaded).';
+        const pack = l.cartons && !l.units && p.wholesalePrice > 0, u = (wholesale || pack) && p.wholesalePrice > 0 ? p.wholesalePrice : p.price || 0; dl.push([p.id || l.productId, units]); lines.push({ id: tmp('l'), kind: 'BOTTLED', name: p.name || 'Product', quantity: units, cartons: l.cartons || 0, looseUnits: l.units || 0, unitPrice: u, discount: 0, total: r2(u * units) }); }
+    }
+    if (short) throw bad(short);
+    if (litres > (cat.purifiedAvailableLitres || 0) + 0.001) throw bad('Only ' + r3(cat.purifiedAvailableLitres || 0) + ' L of clean water is ready.');
+    dl.forEach(([pid, u]) => stockDelta(pid, 'SHOP_FLOOR', -u));
+    if (litres > 0) { const ts = (await tanksNow()).filter((t) => t.kind === 'PURIFIED' && t.currentLitres > 0); let need = litres; for (const t of ts) { const x = Math.min(need, t.currentLitres); tankDelta(t.id, -x); need -= x; if (need <= 0) break; } }
+    const pays = (b.payments || []).filter((p) => p.amount > 0), total = r2(pays.reduce((s, p) => s + p.amount, 0)), credit = r2(pays.filter((p) => p.method === 'CREDIT').reduce((s, p) => s + p.amount, 0));
+    const sale = { id: tmp('s'), saleNo: 'OFF-' + String(L.n).padStart(4, '0'), status: 'COMPLETED', branchId: b.branchId, customer: null, soldAt: at, note: '', lines, gross: total, discount: 0, total, returns: 0, netTotal: total, payments: pays.map((p) => ({ method: p.method, amount: p.amount, reference: p.reference || '' })), paid: r2(total - credit), onCredit: credit, refillRevenue: 0, bottledRevenue: 0, refillLitres: litres, voided: null, offline: true };
+    L.sales.unshift(sale); return clone(sale);
+  }
+  function describe(kind, path, b, d) {
+    if (kind === 'receipt') return 'Water received: ' + r3((+b.deliveredLitres || 0) - (+b.deliveryLossLitres || 0)) + ' L';
+    if (kind === 'transfer') return 'Water moved: ' + b.litres + ' L';
+    if (kind === 'purify') return 'Purified ' + b.inputLitres + ' L';
+    if (kind === 'bnew') return 'Bottling batch: ' + b.plannedUnits + ' x ' + (d.batch.product.name);
+    if (kind === 'bstep') return 'Batch step: ' + /([a-z]+)$/.exec(path)[1];
+    if (kind === 'fg') return 'Stock: ' + /([a-z]+)$/.exec(path)[1];
+    if (kind === 'sale') return 'Sale ' + d.sale.saleNo + ' · ' + d.sale.total;
+    return 'Expense: ' + (b.description || '');
+  }
+
+  /* ---------------- sync ---------------- */
+  let syncing = false, warned = false;
+  const sub = (x) => { let s = typeof x === 'string' ? x : JSON.stringify(x); Object.keys(X.idmap).forEach((k) => { s = s.split(k).join(X.idmap[k]); }); return typeof x === 'string' ? s : JSON.parse(s); };
+  async function sync() {
+    await ready; if (syncing || isOff() || !X.out.length) { ui(); return; }
+    if (!Storage.getAccessToken()) { if (!warned) { warned = true; toast('Sign in online to upload the work saved on this device.', 'warning'); } ui(); return; }
+    syncing = true; ui(); let sent = 0;
+    try {
+      while (X.out.length) {
+        const it = X.out[0], path = sub(it.path), body = sub(it.body);
+        if (/tmp_/.test(path + JSON.stringify(body))) { X.out.shift(); X.bad.push({ ...it, error: 'It depends on an earlier step that was not accepted.' }); await persist(); continue; }
+        try { const r = await origPost(path, body, { idempotencyKey: it.key }); if (it.tmpId && r && r.data && r.data.batch) X.idmap[it.tmpId] = r.data.batch.id; X.out.shift(); sent += 1; }
+        catch (e) { if (net(e)) break; X.out.shift(); X.bad.push({ ...it, error: (e && e.message) || 'Rejected by the server' }); }
+        await persist(); ui();
+      }
+    } finally { syncing = false; }
+    if (!X.out.length) { X.L = fresh(); X.idmap = {}; await persist(); warm(); }
+    if (sent) toast(sent + ' saved record' + (sent > 1 ? 's' : '') + ' uploaded.'); if (X.bad.length) toast(X.bad.length + ' record(s) need attention. Tap the status at the top.', 'warning');
+    ui(); window.dispatchEvent(new CustomEvent('wtoffline:synced', { detail: { sent } }));
+  }
+  async function warm() {
+    if (isOff() || !Storage.getAccessToken()) return; const q = { branchId: branch() };
+    for (const [p, x] of [['/business/profile'], ['/water/tanks', q], ['/water/products', { ...q, limit: 200 }], ['/water/materials', { ...q, limit: 200 }], ['/water/sales/catalog', q], ['/water/customers', { ...q, status: 'active', limit: 200 }], ['/water/sales/pay-context', q], ['/water/settings', q], ['/water/dashboard', q], ['/water/purification-lines', { ...q, status: 'active' }], ['/water/production', { ...q, limit: 60 }], ['/water/sales', { ...q, limit: 60 }], ['/water/finished-goods/stock', q]]) { try { await Api.get(p, x, { background: true }); } catch (e) { /* ignore */ } }
+    await kvSet('warmAt', Date.now());
+  }
+
+  /* ---------------- status pill + panel ---------------- */
+  function ui() {
+    const top = $('.wt-top'); if (!top) return; let p = $('#wt-ofl-pill');
+    if (!p) { p = document.createElement('button'); p.id = 'wt-ofl-pill'; p.type = 'button'; p.onclick = panel; const u = $('#upd'); if (u) top.insertBefore(p, u); else top.appendChild(p); }
+    const off = isOff(), n = X.out.length, b = X.bad.length;
+    p.className = 'wt-ofl-pill' + (b ? ' bad' : off || n ? ' off' : ''); p.textContent = b ? b + ' need attention' : off ? 'Offline' + (n ? ' · ' + n + ' waiting' : '') : n ? (syncing ? 'Uploading ' : 'Waiting ') + n : 'Online';
+  }
+  function panel() {
+    const old = $('.wt-ofl-card'); if (old) old.remove(); const d = document.createElement('div'); d.className = 'wt-ofl-card';
+    const need = X.out.length && !Storage.getAccessToken() && !isOff();
+    d.innerHTML = `<div><h3 style="margin:0 0 4px">${isOff() ? 'You are offline' : 'You are online'}</h3><p style="margin:0 0 10px;color:#757a88;font-size:13px">${isOff() ? 'Keep working: receive water, purify, bottle and sell. Everything uploads when the internet is back.' : 'Saved work uploads automatically.'}</p>
+      ${need ? '<p style="background:#fff4de;padding:10px;border-radius:10px;font-size:13px">Sign in online once to upload the saved work. <a href="../login.html?online=1"><b>Sign in</b></a></p>' : ''}
+      <b>Waiting to upload (${X.out.length})</b>${X.out.map((i) => `<div class="wt-ofl-row"><b>${esc(i.label)}</b><span>${new Date(i.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span></div>`).join('') || '<div class="wt-ofl-row">Nothing waiting.</div>'}
+      ${X.bad.length ? `<p style="margin:12px 0 0"><b>Needs attention (${X.bad.length})</b></p>${X.bad.map((i, k) => `<div class="wt-ofl-row"><div style="flex:1"><b>${esc(i.label)}</b><div style="color:#b42318;font-size:12px">${esc(i.error)}</div></div><button class="hwp-btn" data-r="${k}">Retry</button><button class="hwp-btn" data-x="${k}">Discard</button></div>`).join('')}` : ''}
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="hwp-btn p" id="wsy" ${isOff() || !X.out.length ? 'disabled' : ''}>Upload now</button><button class="hwp-btn" id="wcl">Close</button></div></div>`;
+    document.body.appendChild(d); d.onclick = (e) => { if (e.target === d) d.remove(); }; $('#wcl').onclick = () => d.remove(); $('#wsy').onclick = () => { d.remove(); sync(); };
+    d.querySelectorAll('[data-r]').forEach((b) => b.onclick = async () => { const it = X.bad.splice(+b.dataset.r, 1)[0]; delete it.error; X.out.push(it); await persist(); d.remove(); sync(); ui(); });
+    d.querySelectorAll('[data-x]').forEach((b) => b.onclick = async () => { if (!confirm('Discard this record? It will not be uploaded.')) return; X.bad.splice(+b.dataset.x, 1); await persist(); d.remove(); ui(); });
+  }
+
+  window.WTOffline = { status: () => ({ offline: isOff(), waiting: X.out.length, attention: X.bad.length }), sync, warm, pending: () => X.out.slice() };
+  ready.then(() => { ui(); setInterval(ui, 1500); setTimeout(() => { warm(); sync(); }, 2500); setInterval(() => { sync(); }, 30000); setInterval(warm, 10 * 60 * 1000); if (window.Connectivity) window.Connectivity.onChange((on) => { ui(); if (on) { setTimeout(sync, 600); setTimeout(warm, 4000); } }); });
+})(window, document);
