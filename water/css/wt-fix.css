@@ -58,3 +58,20 @@
 .wt-bot .wt-done .wt-btn.aq,.wt-bot .wt-dbtn .wt-btn.aq{color:#04210f}
 .wt-bot .wt-dbtn #cl{color:#fff}
 .wt-bot .wt-done .wt-btn svg{color:inherit}
+/* low clean-water banner */
+#wt-lowbar{position:fixed;top:0;left:0;right:0;z-index:300;display:none;align-items:center;gap:14px;flex-wrap:wrap;background:#dc2626;color:#fff;padding:16px 22px;box-shadow:0 6px 24px rgba(220,38,38,.5);animation:lbp 1.4s infinite}
+#wt-lowbar .lb-t{flex:1;min-width:220px;display:flex;flex-direction:column;gap:2px}
+#wt-lowbar b{font-size:24px;letter-spacing:.03em;color:#fff}#wt-lowbar span{font-size:16px;font-weight:600;color:#fff}
+#wt-lowbar .lb-go{background:#fff;color:#b91c1c;font-weight:800;padding:12px 20px;border-radius:12px;text-decoration:none;font-size:15px}
+#wt-lowbar .lb-x{background:transparent;color:#fff;border:2px solid #fff;border-radius:12px;padding:10px 14px;font-weight:700;cursor:pointer}
+@keyframes lbp{50%{background:#b91c1c}}
+body.wt-low .wt-main,body.wt-low #app{padding-top:96px}
+/* bottling finish screen: BLACK text on a white panel */
+.wt-bot .wt-done{background:#fff;border-radius:18px;padding:18px 16px}
+.wt-bot,.wt-bot .bx{color:#fff}
+.wt-bot .wt-done,.wt-bot .wt-done *{color:#0a0a0b!important;text-shadow:none!important}
+.wt-bot .wt-done h2{color:#0a0a0b!important}
+.wt-bot .wt-done input,.wt-bot .wt-done select{background:#fff;color:#0a0a0b!important;border:2px solid #94a3b8}
+.wt-bot .wt-done .wt-btn,.wt-bot .wt-dbtn .wt-btn{background:#fff;border:2px solid #0a0a0b;color:#0a0a0b!important}
+.wt-bot .wt-done .wt-btn.aq,.wt-bot .wt-dbtn .wt-btn.aq{background:#22c55e;border-color:#15803d;color:#04210f!important}
+.wt-bot .wt-dbtn #cl{background:#fff;color:#0a0a0b!important;border-color:#0a0a0b}
