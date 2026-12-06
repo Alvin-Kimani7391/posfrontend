@@ -10,7 +10,7 @@
   const PRE = ['today', 'yesterday', '7d', '30d', 'month', 'lastmonth', 'year', 'custom'];
   const LAB = { today: 'Today', yesterday: 'Yesterday', '7d': 'Last 7 days', '30d': 'Last 30 days', month: 'This month', lastmonth: 'Last month', year: 'This year', custom: 'Custom' };
   const SRV = { today: 'today', yesterday: 'yesterday', month: 'month' };
-  const TABS = [['sales', 'Sales'], ['profit', 'Profit & loss'], ['payments', 'Payments'], ['expenses', 'Expenses'], ['stock', 'Materials'], ['customers', 'Customers owing']];
+  const TABS = [['sales', 'Sales'], ['activity', 'Bottling, refills & tanks'], ['profit', 'Profit & loss'], ['payments', 'Payments'], ['expenses', 'Expenses'], ['stock', 'Materials'], ['customers', 'Customers owing']];
   const ST = { preset: 'month', tab: 'sales', cf: '', ct: '', metric: 'sales' };
   const ymd = (d) => { const x = new Date(d); return x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0'); };
   const sizeLabel = (v) => (!v ? 'Other size' : v < 1 ? Math.round(v * 1000) + ' ml' : (+(+v).toFixed(2)) + ' L');
@@ -32,6 +32,8 @@
     }
     return out;
   }
+  const bDate = (b) => b.completedAt || b.finishedAt || b.startedAt || b.approvedAt || b.createdAt;
+  async function movesAll(bp, stop) { const out = []; for (let page = 1; page <= 25; page++) { const r = await Api.get('/water/movements', { ...bp, limit: 200, page }), it = list(r.data.items || r.data); if (!it.length) break; out.push(...it); if (it.length < 200 || it.every((x) => new Date(x.occurredAt) < stop)) break; } return out; }
   function toLines(sales, prods) {
     const byId = new Map(), byName = new Map(); prods.forEach((p) => { byId.set(String(p.id), p); byName.set(String(p.name).toLowerCase(), p); }); const out = [];
     sales.forEach((s) => (s.lines || []).forEach((l) => {
@@ -77,7 +79,7 @@
       const my = ++token, { from, to } = rangeOf(); pg.querySelector('#rmeta').textContent = RT.describeRange(from, to); loading();
       const bp = { ...qs() }, srv = SRV[ST.preset];
       try {
-        const [prods, sales, exps, custs, mats, pl, ma, ds] = await Promise.all([
+        const [prods, sales, exps, custs, mats, pl, ma, ds, batches, tanks, moves] = await Promise.all([
           Api.get('/water/products', { ...bp, limit: 200 }).then((r) => list(r.data.items || r.data)).catch(() => []),
           pagedAll('/water/sales', bp, from),
           pagedAll('/water/expenses', bp, from).catch(() => []),
@@ -86,12 +88,15 @@
           srv ? Api.get('/water/finance/profit-and-loss', { ...bp, period: srv }).then((r) => r.data.report).catch(() => null) : null,
           Api.get('/water/reports/master', { ...bp, period: srv || 'month' }).then((r) => r.data.report).catch(() => null),
           srv ? Api.get('/water/dashboard', { ...bp, period: srv }).then((r) => r.data).catch(() => null) : null,
+          pagedAll('/water/production', bp, from).catch(() => []),
+          Api.get('/water/tanks', { ...bp, status: 'all' }).then((r) => list(r.data.tanks || r.data.items || r.data)).catch(() => []),
+          movesAll(bp, from).catch(() => []),
         ]);
         if (my !== token) return;
         const inR = (d) => { const x = new Date(d); return x >= from && x <= to; };
         const all = sales.filter((s) => inR(s.soldAt)), ok = all.filter((s) => !voided(s));
         D = { from, to, days: Math.max(1, Math.round((RT.endOfDay(to) - RT.startOfDay(from)) / 864e5)), prods, ok, voidedN: all.length - ok.length, exps: exps.filter((x) => inR(x.incurredAt || x.createdAt)), custs, mats, pl, ma, ds, srv };
-        D.lines = toLines(ok, prods); draw();
+        D.batches = batches.filter((b) => inR(bDate(b))); D.tanks = tanks; D.moves = moves; D.lines = toLines(ok, prods); draw();
       } catch (e) { if (my !== token) return; body.innerHTML = `<div class="card">${window.UI.emptyStateHtml({ icon: 'alert', title: 'Could not load this report', message: e.message || 'Check your connection.', actionHtml: '<button class="btn btn-secondary" id="rt">Try again</button>' })}</div>`; const r = body.querySelector('#rt'); if (r) r.onclick = load; }
     }
 
@@ -103,8 +108,44 @@
 
     function draw() {
       if (!D) return; const el = body; exportRows = null; pg.querySelector('#rx').disabled = true;
-      ({ sales: tSales, profit: tProfit, payments: tPay, expenses: tExp, stock: tStock, customers: tCust })[ST.tab](el);
+      ({ activity: tAct, sales: tSales, profit: tProfit, payments: tPay, expenses: tExp, stock: tStock, customers: tCust })[ST.tab](el);
       pg.querySelector('#rx').disabled = !exportRows;
+    }
+
+
+    /* ---------------------------------------------------------------- BOTTLING, REFILLS & TANKS */
+    function tAct(el) {
+      const bt = D.batches.filter((b) => !['DRAFT', 'CANCELLED', 'REJECTED'].includes(b.status)), U = (b) => +((b.consumption || {}).startedUnits || b.plannedUnits) || 0, vol = (b) => +(b.product && b.product.volumeLitres) || 0;
+      const bottled = bt.reduce((a, b) => a + U(b), 0), bottledL = ru(bt.reduce((a, b) => a + U(b) * vol(b), 0));
+      const refillLines = []; D.ok.forEach((s) => (s.lines || []).forEach((l) => { if (l.kind === 'REFILL') refillLines.push({ s, l }); }));
+      const refillL = ru(refillLines.reduce((a, x) => a + (+x.l.litres || 0), 0)), refillN = refillLines.reduce((a, x) => a + (+x.l.quantity || 0), 0);
+      const sold = D.lines.filter((l) => l.kind !== 'REFILL'), soldU = sold.reduce((a, l) => a + l.units, 0), soldC = sold.reduce((a, l) => a + l.cartons, 0), soldL = ru(sold.reduce((a, l) => a + l.units * l.size, 0));
+      const mv = D.moves.map((m) => ({ ...m, t: +new Date(m.occurredAt) })).sort((a, b) => b.t - a.t);
+      const closeAt = (tank, t) => { const m = mv.find((x) => x.tankId === tank.id && x.t <= t); return m ? m.balanceAfterLitres : (tank.currentLitres != null && !mv.some((x) => x.tankId === tank.id && x.t > t) ? tank.currentLitres : null); };
+      const kindSum = (kind, t) => { const ts = D.tanks.filter((x) => x.kind === kind); let tot = 0, any = false; ts.forEach((k) => { const v = closeAt(k, t); if (v != null) { tot += v; any = true; } }); return any ? ru(tot) : null; };
+      const endT = +RT.endOfDay(D.to), raw = kindSum('RAW', endT), pur = kindSum('PURIFIED', endT), nowRaw = ru(D.tanks.filter((x) => x.kind === 'RAW').reduce((a, x) => a + (+x.currentLitres || 0), 0)), nowPur = ru(D.tanks.filter((x) => x.kind === 'PURIFIED').reduce((a, x) => a + (+x.currentLitres || 0), 0));
+      const days = []; if (D.days <= 62) for (let d = RT.startOfDay(D.from); d <= D.to; d = new Date(+d + 864e5)) days.push(d);
+      const dk = (d) => ymd(d), perDay = days.map((d) => { const k = dk(d), e = +RT.endOfDay(d); const b = bt.filter((x) => dk(bDate(x)) === k), r = refillLines.filter((x) => dk(x.s.soldAt) === k), sl = D.ok.filter((s) => dk(s.soldAt) === k), sb = D.lines.filter((l) => l.kind !== 'REFILL' && dk(l.date) === k);
+        return { d, bottled: b.reduce((a, x) => a + U(x), 0), refill: ru(r.reduce((a, x) => a + (+x.l.litres || 0), 0)), sold: sb.reduce((a, l) => a + l.units, 0), sales: ru(sl.reduce((a, s) => a + net(s), 0)), n: sl.length, raw: kindSum('RAW', e), pur: kindSum('PURIFIED', e) }; }).reverse();
+      const f1 = (v) => (v == null ? '-' : L(v) + ' L');
+      el.innerHTML = `<div class="kpi-grid">
+        ${RT.kpi({ label: 'Bottles bottled', value: pad(bottled), icon: 'inventory', tone: 'primary', sub: pad(bt.length) + ' batches · ' + L(bottledL) + ' L of water' })}
+        ${RT.kpi({ label: 'Water refilled', value: L(refillL) + ' L', icon: 'reports', tone: 'info', sub: pad(refillN) + ' containers filled' })}
+        ${RT.kpi({ label: 'Bottled water sold', value: pad(soldU), icon: 'sales', tone: 'success', sub: (soldC ? pad(soldC) + ' cartons · ' : '') + L(soldL) + ' L' })}
+        ${RT.kpi({ label: 'Dirty water tank', value: f1(raw), icon: 'inventory', tone: 'warning', sub: 'At the end of ' + RT.describeRange(D.to, D.to) + ' · now ' + L(nowRaw) + ' L' })}
+        ${RT.kpi({ label: 'Clean (purified) tank', value: f1(pur), icon: 'inventory', tone: 'info', sub: 'At the end of ' + RT.describeRange(D.to, D.to) + ' · now ' + L(nowPur) + ' L' })}</div>
+      ${D.tanks.length ? `<div class="card"><div class="table-toolbar"><h3>Tanks at the end of the period</h3><span class="text-xs text-muted">${E(RT.describeRange(D.to, D.to))}</span></div><div class="table-wrap flat"><table class="table"><thead><tr><th>Tank</th><th>Type</th><th class="num">At end of period</th><th class="num">Now</th><th class="num">Capacity</th></tr></thead><tbody>${D.tanks.map((k) => { const v = closeAt(k, endT); return `<tr><td class="cell-primary">${E(k.name)}</td><td>${k.kind === 'RAW' ? 'Dirty / untreated' : k.kind === 'PURIFIED' ? 'Clean' : nice(k.kind)}</td><td class="num">${v == null ? '-' : L(v) + ' L'}</td><td class="num">${L(k.currentLitres)} L</td><td class="num">${L(k.capacityLitres)} L</td></tr>`; }).join('')}</tbody></table></div></div>` : ''}
+      ${perDay.length ? `<div class="card"><div class="table-toolbar"><h3>Day by day</h3><span class="text-xs text-muted">Water left in the tanks at the end of each day</span></div><div class="table-wrap flat"><table class="table"><thead><tr><th>Day</th><th class="num">Bottled</th><th class="num">Refilled</th><th class="num">Bottles sold</th><th class="num">Sales</th><th class="num">Dirty tank</th><th class="num">Clean tank</th></tr></thead><tbody>${perDay.map((r) => `<tr><td class="cell-primary">${E(RT.dayLabel(r.d))}</td><td class="num">${r.bottled ? pad(r.bottled) : '-'}</td><td class="num">${r.refill ? L(r.refill) + ' L' : '-'}</td><td class="num">${r.sold ? pad(r.sold) : '-'}</td><td class="num">${r.n ? money(r.sales) : '-'}</td><td class="num">${f1(r.raw)}</td><td class="num">${f1(r.pur)}</td></tr>`).join('')}</tbody></table></div></div>` : ''}
+      <div class="card"><div class="table-toolbar"><h3>Every record in this period</h3><div id="lv"></div></div><div class="table-wrap flat" id="lb"></div></div>`;
+      const tbl = (head, rows, none) => `<table class="table"><thead><tr>${head.map((h, i) => `<th class="${i > 1 && /^(Bottles|Litres|Containers|Total|Paid|Units|Good|Water)/.test(h) ? 'num' : ''}">${h}</th>`).join('')}</tr></thead><tbody>${rows.length ? rows.join('') : `<tr><td colspan="${head.length}" class="text-muted">${none}</td></tr>`}</tbody></table>`;
+      const dtm = (d) => (d ? new Date(d).toLocaleString([], { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '-');
+      const views = {
+        bottling: () => tbl(['When', 'Batch', 'Product', 'Bottles', 'Good', 'Water', 'Status'], [...bt].sort((a, b) => new Date(bDate(b)) - new Date(bDate(a))).map((b) => `<tr><td>${dtm(bDate(b))}</td><td class="cell-primary">${E(b.batchNo)}</td><td>${E(b.product ? b.product.name : '')}</td><td class="num">${pad(U(b))}</td><td class="num">${b.result && b.result.acceptedUnits != null ? pad(b.result.acceptedUnits) : '-'}</td><td class="num">${L(U(b) * vol(b))} L</td><td>${E(nice(b.status))}</td></tr>`), 'No bottling in this period.'),
+        refills: () => tbl(['When', 'Receipt', 'Customer', 'Containers', 'Litres', 'Total'], refillLines.sort((a, b) => new Date(b.s.soldAt) - new Date(a.s.soldAt)).map((x) => `<tr><td>${dtm(x.s.soldAt)}</td><td class="cell-primary">${E(x.s.saleNo)}</td><td>${E(x.s.customer ? x.s.customer.name : 'Walk-in')}</td><td class="num">${pad(x.l.quantity)} × ${E(x.l.name)}</td><td class="num">${L(x.l.litres)} L</td><td class="num">${money(x.l.total)}</td></tr>`), 'No refills in this period.'),
+        sales: () => tbl(['When', 'Receipt', 'Customer', 'Items', 'Paid', 'Total'], [...D.ok].sort((a, b) => new Date(b.soldAt) - new Date(a.soldAt)).map((s) => `<tr><td>${dtm(s.soldAt)}</td><td class="cell-primary">${E(s.saleNo)}</td><td>${E(s.customer ? s.customer.name : 'Walk-in')}</td><td class="num" style="text-align:left">${E((s.lines || []).map((l) => (l.kind === 'REFILL' ? l.quantity + ' × ' + l.name : (l.cartons ? l.cartons + ' carton' + (l.cartons > 1 ? 's' : '') + ' ' : '') + (l.looseUnits || (!l.cartons ? l.quantity : 0) ? (l.looseUnits || l.quantity) + ' × ' : '') + l.name)).join(', '))}</td><td class="num">${money(s.paid)}</td><td class="num">${money(net(s))}</td></tr>`), 'No sales in this period.'),
+      };
+      const showV = (k) => { el.querySelector('#lb').innerHTML = views[k](); }; RT.segmented(el.querySelector('#lv'), [{ key: 'bottling', label: 'Bottling (' + bt.length + ')' }, { key: 'refills', label: 'Refills (' + refillLines.length + ')' }, { key: 'sales', label: 'Sales (' + D.ok.length + ')' }], 'bottling', showV); showV('bottling');
+      exportRows = [['Day', 'Bottled', 'Refilled L', 'Bottles sold', 'Sales', 'Dirty tank L', 'Clean tank L'], ...perDay.map((r) => [ymd(r.d), r.bottled, r.refill, r.sold, r.sales, r.raw, r.pur])];
     }
 
     /* ---------------------------------------------------------------- SALES */

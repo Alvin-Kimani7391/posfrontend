@@ -35,3 +35,12 @@
 .wt-ln2 .wt-modes{order:4;flex:0 0 100%}
 .wt-ln2 .mut.sm{order:5;flex:0 0 100%}
 .rp2 .chart-grid{align-items:start}
+/* bottling finish screen: buttons readable on the dark background */
+.wt-bot .wt-dbtn{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-top:14px}
+.wt-bot .wt-dbtn .wt-btn,.wt-bot .wt-done .wt-btn{min-height:50px;padding:0 20px;font-weight:800;font-size:15px;opacity:1;border:2px solid #fff;background:#fff;color:#0a2540;box-shadow:0 4px 14px rgba(0,0,0,.3)}
+.wt-bot .wt-dbtn .wt-btn.aq,.wt-bot .wt-done .wt-btn.aq{background:#22c55e;border-color:#22c55e;color:#04210f}
+.wt-bot .wt-dbtn .wt-btn.sec,.wt-bot .wt-done .wt-btn.sec{background:#fff;color:#0a2540}
+.wt-bot .wt-dbtn #cl{background:transparent;color:#fff;border-color:#fff}
+.wt-bot .wt-done label{color:#cfe5ff}
+.wt-bot .wt-sum .row,.wt-bot #avl .row{color:#fff}
+#avl .row b{font-variant-numeric:tabular-nums}
