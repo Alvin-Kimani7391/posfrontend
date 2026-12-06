@@ -1,5 +1,6 @@
 /* Water workspace add-ons: speed layer, loading feedback, materials (add + buy stock), recipes, bottling, supplier bills with paid history, embedded business pages. */
 (function () {
+  if (window.WT._extra) return; window.WT._extra = true;
   const IC = window.WT.ic, C = window.WT.core, O = window.WT.ops, { S, V, A, Api, E, fmt, L, money, list, toast, sheet, bind, val } = C, { tabs, kpi, pill, empty, run, dt, num, KEY, qs, imgOf } = O, $ = (s, r = document) => r.querySelector(s);
   const nice = (x) => String(x || '').replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
 
@@ -93,6 +94,23 @@
     pg.innerHTML = `${tabs([['owing', 'Still owing'], ['paid', 'Paid history']], view)}<div id="pb"></div>`;
     pg.querySelectorAll('[data-tabs] [data-t]').forEach((b) => b.onclick = () => { view = b.dataset.t; pg.querySelectorAll('[data-tabs] [data-t]').forEach((x) => x.classList.toggle('on', x === b)); draw(); }); await draw();
   };
+
+
+  /* ---------- Recipe button inside every product card ---------- */
+  const origProd = V.products;
+  V.products = async (pg) => {
+    await origProd(pg);
+    const items = list((await Api.get('/water/products', { ...qs(), limit: 200 })).data.products || []); let mats = null;
+    const inject = () => pg.querySelectorAll('.pr[data-id]').forEach((c) => { if (c.querySelector('.rbtn')) return; const p = items.find((x) => x.id === c.dataset.id); if (!p) return; const bd = c.querySelector('.bd'); if (!bd) return;
+      bd.insertAdjacentHTML('beforeend', `<button class="wt-btn ${p.hasActiveRecipe ? 'sec' : ''} rbtn" style="width:100%;margin-top:8px">${IC('flask', 16)} ${p.hasActiveRecipe ? 'Recipe (active)' : 'Set recipe'}</button>`);
+      c.querySelector('.rbtn').onclick = async (ev) => { ev.stopPropagation(); if (!mats) mats = list((await Api.get('/water/materials', { ...qs(), limit: 200 })).data.materials || []); recipeSheet(p, mats, () => V.products(pg)); }; });
+    new MutationObserver(inject).observe($('#pgrid', pg), { childList: true }); inject();
+  };
+
+  /* ---------- real-time clock + sign out in the top bar ---------- */
+  const tick = () => { const u = $('#upd'); if (u) { const n = new Date(); u.innerHTML = n.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' }) + ' · ' + n.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }); }
+    const top = $('.wt-top'); if (top && !$('#wt-so')) top.insertAdjacentHTML('beforeend', `<button class="wt-btn sec" id="wt-so" style="min-height:36px;padding:6px 12px">${IC('lock', 16)} Sign out</button>`), $('#wt-so').onclick = () => { try { window.Storage.clearSession(); } catch (x) {} location.href = '../login.html'; }; };
+  setInterval(tick, 1000); tick();
 
   /* ---------- BUSINESS PAGES inside the water workspace (same login, water theme) ---------- */
   const EXT = { staff: ['employees.html', 'Staff'], access: ['access-control.html', 'Access control'], billing: ['billing.html', 'Billing'], notify: ['notifications.html', 'Notifications'], sms: ['sms.html', 'SMS and alerts'], tickets: ['tickets.html', 'Support tickets'], bset: ['settings.html', 'Business settings'] };

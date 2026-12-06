@@ -29,6 +29,10 @@
     try { const { data } = await Api.get('/business/profile'); S.profile = data.profile; } catch (e) { /* keep */ }
     S.branch = Storage.getActiveBranchId() || (S.user && (S.user.branchId || (S.user.branchIds || [])[0]));
     if (!S.branch) { try { const { data } = await Api.get('/branches'); const b = list(data.branches || data)[0]; S.branch = b && b._id; Storage.setActiveBranchId(S.branch); } catch (e) { /* ignore */ } }
+    /* make sure every page module is loaded even if index.html is an older copy (no stale-cache problems) */
+    for (const [f, ok] of [['js/wt-ops.js', () => window.WT.ops], ['js/wt-sales.js', () => V.sell], ['js/wt-extra.js', () => V.recipes]]) {
+      if (ok()) continue; await new Promise((res) => { const s = document.createElement('script'); s.src = f + '?v=' + Date.now(); s.onload = s.onerror = res; document.head.appendChild(s); });
+    }
     shell(); window.addEventListener('hashchange', route);
     try { const { data } = await Api.get('/water/settings'); S.settings = data.settings; } catch (e) { /* no permission yet */ }
     try { const { data } = await Api.get('/water/setup/status'); S.setup = data; if (!data.completed && !data.tanks.raw && !data.tanks.purified && location.hash !== '#/setup') { location.hash = '#/setup'; return; } } catch (e) { /* ignore */ }
