@@ -57,6 +57,56 @@
     };
     show(); window.Connectivity.onChange(show);
   }
-  window.WTOfflineLogin = { remember, signIn, canOffline, isRemembered, enable, mount };
+
+  /* ---------------- OFFLINE PIN (shared core: js/core/offline-auth.js) ----------------
+   * Water tills do not use device grants, so the PIN works without "enrolling" the till: setting a PIN is enough. */
+  const PIN_USERS = 'wt.pinUsers';
+  const pinUsers = () => { try { return JSON.parse(localStorage.getItem(PIN_USERS) || '[]'); } catch (e) { return []; } };
+  const markWater = (uid) => { try { const a = pinUsers().filter((x) => x !== uid); a.unshift(uid); localStorage.setItem(PIN_USERS, JSON.stringify(a.slice(0, 20))); localStorage.setItem('wt.isWater', '1'); } catch (e) { /* ignore */ } };
+  if (window.Offline && window.Offline.auth) { window.Offline.auth.canOfflineLogin = () => window.Offline.auth.listLoginUsers().length > 0; }
+
+  /** Page to open after an offline PIN unlock: water accounts open the plant floor. */
+  function landingFor(userId) {
+    try {
+      if (pinUsers().indexOf(String(userId)) >= 0) return 'water/index.html';
+      const p = JSON.parse(localStorage.getItem('pos.businessProfile') || 'null');
+      if (p && (p.businessType === 'water_bottling' || (p.featureSettings || {}).waterManagement === true)) return 'water/index.html';
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+
+  /** Themed "Set my offline PIN" sheet (water colours). Resolves true when saved. */
+  function pinSheet() {
+    return new Promise((resolve) => {
+      const O = window.Offline; const toast = (m, t) => { try { window.UI.toast[t || 'success'](m); } catch (e) { /* ignore */ } };
+      if (!O || !O.auth) { toast('Reload the page and try again.', 'error'); return resolve(false); }
+      const ov = document.createElement('div'); ov.className = 'hwp-ov';
+      ov.innerHTML = '<form class="hwp-card" autocomplete="off"><div class="hwp-head"><div class="hwp-ico">&#128274;</div><div style="flex:1;min-width:0"><h3>Set my offline PIN</h3><p>Unlocks Six Star Water when there is no internet.</p></div><button type="button" class="hwp-x" data-x aria-label="Close">&times;</button></div>'
+        + '<div class="hwp-body"><div class="hwp-fld"><label>Your account password (or login PIN)</label><input name="password" type="password" autocomplete="current-password" required></div>'
+        + '<div class="hwp-fld"><label>New offline PIN (6 to 8 digits)</label><input name="pin" type="password" inputmode="numeric" pattern="\\d{6,8}" maxlength="8" required></div>'
+        + '<div class="hwp-fld"><label>Repeat PIN</label><input name="pin2" type="password" inputmode="numeric" maxlength="8" required></div><div class="hwp-err" id="wpn-e"></div></div>'
+        + '<div class="hwp-foot"><button type="button" class="hwp-btn" data-x>Cancel</button><button type="submit" class="hwp-btn p">Save PIN</button></div></form>';
+      document.body.appendChild(ov);
+      const f = ov.querySelector('form'); const close = (v) => { ov.remove(); resolve(v); };
+      ov.querySelectorAll('[data-x]').forEach((b) => { b.onclick = () => close(false); });
+      f.password.focus();
+      f.onsubmit = async (e) => {
+        e.preventDefault(); const err = ov.querySelector('#wpn-e'); err.textContent = '';
+        if (!/^\d{6,8}$/.test(f.pin.value)) { err.textContent = 'The PIN must be 6 to 8 digits.'; return; }
+        if (f.pin.value !== f.pin2.value) { err.textContent = 'The two PINs do not match.'; return; }
+        if (!window.Connectivity.isOnline() || !window.Storage.getAccessToken()) { err.textContent = 'Connect to the internet and sign in to set your PIN.'; return; }
+        const btn = f.querySelector('[type=submit]'); btn.disabled = true; btn.textContent = 'Saving…';
+        try {
+          await O.init();
+          await O.auth.setPin({ password: f.password.value, pin: f.pin.value });
+          markWater(idOf(window.Storage.getUser()));
+          toast('Offline PIN saved. You can now sign in without internet.'); close(true);
+        } catch (ex) { err.textContent = ex.message || 'Could not save the PIN.'; btn.disabled = false; btn.textContent = 'Save PIN'; }
+      };
+    });
+  }
+  // start the shared offline core on the water pages (login.html starts it through offline-ui.js)
+  if (window.Offline && window.Offline.init && /\/water\//.test(location.pathname)) { try { localStorage.setItem('wt.isWater', '1'); } catch (e) { /* ignore */ } window.Offline.init(); }
+  window.WTOfflineLogin = { pinSheet, landingFor, remember, signIn, canOffline, isRemembered, enable, mount };
   document.addEventListener('DOMContentLoaded', () => setTimeout(mount, 400));
 })(window);

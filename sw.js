@@ -4,10 +4,13 @@
  * Cross-origin: only well-known CDNs (icons/fonts/scanner lib), stale-while-revalidate.
  * Place in the SAME folder as dashboard.html (the site root). Bump VERSION on every deploy.
  */
-const VERSION = 'v6.6.1-water-offline';
+const VERSION = 'v6.6.2-water-offline-pin';
 /** What changed in this release. The page shows these lines in the update prompt and again once, after the update is applied.
  *  Edit this list togethser with VERSION on every deploy. */
 const NOTES = [
+  'Water: set an offline PIN (6 to 8 digits) and unlock the plant floor with it when the internet is down',
+  'Water: offline is detected instantly; receive, purify, bottle, sell and set prices keep working and upload later',
+  'Water: the update window is smaller and scrolls on normal screens',
   'Six Star Water now works offline: sign in, receive water, purify, bottle and sell without internet; everything uploads when the internet is back',
   'Water: new Stock movements page (bottled products, raw materials and water in tanks, in and out with balances)',
   'Water: Reports now has an All sales tab with search, filters, totals and full sale details',

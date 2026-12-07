@@ -86,7 +86,8 @@
         try {
           await window.Offline.auth.offlineLogin(box.u.value, box.pin.value);
           const who = users.find((u) => String(u.userId) === String(box.u.value));
-          const page = window.WelcomeSplash ? await window.WelcomeSplash.play(who, 'sales.html') : 'sales.html';
+          const target = (window.WTOfflineLogin && window.WTOfflineLogin.landingFor && window.WTOfflineLogin.landingFor(box.u.value)) || 'sales.html'; // water accounts open the plant floor
+          const page = window.WelcomeSplash ? await window.WelcomeSplash.play(who, target) : target;
           window.location.replace(page);
         }
         catch (err) { showAlert(err.message); box.pin.value = ''; }

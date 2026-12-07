@@ -150,3 +150,28 @@
 .wt-ofl-card > div { background:#fff; border-radius:20px; max-width:520px; width:100%; max-height:86vh; overflow:auto; padding:20px; font-family:var(--hwp-font); }
 .wt-ofl-row { display:flex; gap:10px; align-items:center; padding:10px 0; border-top:1px solid var(--hwp-line); font-size:13px; }
 .wt-ofl-row b { flex:1; }
+
+
+/* ===== v2: compact, scrollable windows (update prompt, offline centre, PIN sheet) ===== */
+.hwp-ov { overflow: hidden; }
+.hwp-card { max-width: 400px; max-height: min(78vh, 540px); display: flex; flex-direction: column; border-radius: 20px; }
+.hwp-head { padding: 14px 16px; gap: 12px; flex: none; }
+.hwp-head:after { height: 4px; }
+.hwp-ico { width: 38px; height: 38px; border-radius: 12px; }
+.hwp-ico svg { width: 20px; height: 20px; }
+.hwp-head h3 { font-size: 17px; }
+.hwp-head p { font-size: 12.5px; }
+.hwp-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px 16px 6px; scrollbar-width: thin; }
+.hwp-foot { flex: none; padding: 10px 16px 14px; border-top: 1px solid var(--hwp-line); background: #fff; }
+.hwp-foot .hwp-btn { min-height: 38px; }
+.hwp-notes { gap: 6px; } .hwp-notes li { font-size: 13px; }
+.hwp-fld { display: grid; gap: 5px; margin-bottom: 12px; }
+.hwp-fld label { font: 700 12px/1.2 var(--hwp-font); color: var(--hwp-mute); }
+.hwp-fld input { min-height: 42px; border: 1px solid #dfe2e6; border-radius: 10px; padding: 0 12px; font: 600 15px var(--hwp-font); }
+.hwp-fld input:focus { outline: 3px solid rgba(21, 112, 239, .25); border-color: var(--hwp-lime); }
+.hwp-err { color: #b42318; font-size: 12.5px; min-height: 1.1em; font-weight: 600; }
+.wt-ofl-card > div { max-width: 460px; max-height: min(82vh, 600px); padding: 0 0 8px; border-radius: 20px; overscroll-behavior: contain; }
+.wt-ofl-card .hwp-head { position: sticky; top: 0; z-index: 2; }
+.wt-ofl-card .wt-ofl-row, .wt-ofl-card > div > div:not(.hwp-head):not(.hwp-foot) { margin-left: 0; }
+.wt-ofl-card .hwp-foot { position: sticky; bottom: 0; }
+@media (max-width: 560px) { .hwp-card { max-height: 86vh; } }

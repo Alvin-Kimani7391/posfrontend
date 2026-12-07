@@ -15,7 +15,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const r2 = (n) => Math.round((+n || 0) * 100) / 100, r3 = (n) => Math.round((+n || 0) * 1000) / 1000;
   const clone = (v) => { try { return JSON.parse(JSON.stringify(v)); } catch (e) { return v; } };
-  const isOff = () => { try { return window.Connectivity ? !window.Connectivity.isOnline() : !navigator.onLine; } catch (e) { return false; } };
+  const isOff = () => { try { return navigator.onLine === false || (window.Connectivity ? !window.Connectivity.isOnline() : false); } catch (e) { return false; } }; // the browser saying 'offline' is trusted at once; the server probe covers dead wifi
   const net = (e) => !!e && (e.code === 'NETWORK_ERROR' || (!e.status && e.name !== 'ApiError'));
   const branch = () => (Storage.getActiveBranchId && Storage.getActiveBranchId()) || '';
   const toast = (m, t) => { try { window.UI.toast[t || 'success'](m); } catch (e) { /* ignore */ } };
@@ -169,7 +169,7 @@
   }
 
   /* ---------------- status pill + OFFLINE CENTRE (same idea as the hardware "Till offline centre") ---------------- */
-  const loginOk = () => { try { return !!(window.WTOfflineLogin && window.WTOfflineLogin.isRemembered(Storage.getUser())); } catch (e) { return false; } };
+  const loginOk = () => { try { return !!(window.Offline && window.Offline.isReady && window.Offline.isReady() && window.Offline.auth.hasPin()) || !!(window.WTOfflineLogin && window.WTOfflineLogin.isRemembered(Storage.getUser())); } catch (e) { return false; } };
   const ago = (t) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' d ago'; };
   const isReady = () => !!X.warmAt && loginOk();
   function ui() {
@@ -187,7 +187,7 @@
     d.innerHTML = `<div style="padding:0;overflow:auto"><div class="hwp-head"><div class="hwp-ico">&#9889;</div><div style="flex:1"><h3>Offline centre</h3><p>${isOff() ? 'No internet. This device keeps working.' : isReady() ? 'This device can keep working if the internet drops.' : 'Set up this device to work without internet.'}</p></div><button class="hwp-x" id="wcl" aria-label="Close">&times;</button></div>
       <div style="padding:6px 20px 4px"><b style="font-size:12px;color:#757a88;letter-spacing:.06em">THIS DEVICE</b>
       ${row(!!X.warmAt, 'Water data saved', X.warmAt ? 'Saved ' + ago(X.warmAt) + ' · ' + (X.warmN || 0) + ' lists (tanks, products, materials, customers, prices)' : 'Not saved yet. Tap Prepare this device while online.', `<button class="hwp-btn p" id="wpr" ${isOff() ? 'disabled' : ''}>${X.warmAt ? 'Refresh' : 'Prepare this device'}</button>`)}
-      ${row(loginOk(), 'Offline sign-in', loginOk() ? 'You can sign in here without internet using your password.' : 'Enter your password once (online) to allow offline sign-in on this device.', loginOk() ? '' : '<button class="hwp-btn p" id="wen">Enable</button>')}
+      ${row(loginOk(), 'Offline PIN', loginOk() ? 'Your PIN unlocks the plant floor on this device with no internet.' : 'Set a 6 to 8 digit PIN (online) so you can sign in without internet.', '<button class="hwp-btn p" id="wen">' + (loginOk() ? 'Change' : 'Set PIN') + '</button>')}
       <div id="wpw" style="display:none;gap:8px;padding:0 0 10px 32px"><input id="wpi" type="password" placeholder="Your password" autocomplete="current-password" style="flex:1;min-height:40px;border:1px solid #dfe2e6;border-radius:10px;padding:0 12px"><button class="hwp-btn p" id="wpg">Save</button></div><div id="wpe" style="color:#b42318;font-size:12px;padding:0 0 6px 32px"></div>
       ${row(true, 'App version', ver ? 'Running ' + esc(ver) : 'Latest installed', '<button class="hwp-btn" id="wup">Check for update</button>')}
       <b style="font-size:12px;color:#757a88;letter-spacing:.06em;display:block;margin-top:10px">SAVED WORK (${X.out.length} waiting)</b>
@@ -198,12 +198,13 @@
     document.body.appendChild(d); d.onclick = (e) => { if (e.target === d) d.remove(); }; $('#wcl').onclick = $('#wcl2').onclick = () => d.remove(); $('#wsy').onclick = () => { d.remove(); sync(); };
     $('#wpr').onclick = async (e) => { e.currentTarget.disabled = true; e.currentTarget.innerHTML = '<span class="hwp-spin"></span> Saving...'; await warm(); panel(); toast('This device is ready for offline work.'); };
     $('#wup').onclick = () => { if (window.WTPWA && window.WTPWA.check) { window.WTPWA.check(); toast('Checking for updates...', 'info'); } };
-    const en = $('#wen'); if (en) en.onclick = () => { $('#wpw').style.display = 'flex'; $('#wpi').focus(); };
+    const en = $('#wen'); if (en) en.onclick = () => { if (isOff()) return toast('Connect to the internet to set your offline PIN.', 'warning'); d.remove(); window.WTOfflineLogin.pinSheet().then(() => ui()); };
     const sv = $('#wpg'); if (sv) sv.onclick = async () => { const u = Storage.getUser() || {}; sv.disabled = true; try { if (!window.WTOfflineLogin) throw new Error('Reload the page and try again.'); await window.WTOfflineLogin.enable(u.email || u.phone || '', $('#wpi').value); toast('Offline sign-in is on for this device.'); panel(); ui(); } catch (e) { $('#wpe').textContent = (e && e.message) || 'Wrong password'; sv.disabled = false; } };
     d.querySelectorAll('[data-r]').forEach((b) => b.onclick = async () => { const it = X.bad.splice(+b.dataset.r, 1)[0]; delete it.error; X.out.push(it); await persist(); d.remove(); sync(); ui(); });
     d.querySelectorAll('[data-x]').forEach((b) => b.onclick = async () => { if (!confirm('Discard this record? It will not be uploaded.')) return; X.bad.splice(+b.dataset.x, 1); await persist(); d.remove(); ui(); });
   }
 
+  window.addEventListener('offline', () => { ui(); toast('No internet. You can keep working: everything is saved on this device.', 'warning'); }); window.addEventListener('online', () => { ui(); if (window.Connectivity) window.Connectivity.check(); });
   window.WTOffline = { status: () => ({ offline: isOff(), waiting: X.out.length, attention: X.bad.length, ready: isReady() }), panel, sync, warm, pending: () => X.out.slice() };
-  ready.then(() => { ui(); setInterval(ui, 1500); setTimeout(() => { warm(); sync(); }, 2500); setInterval(() => { sync(); }, 30000); setInterval(warm, 10 * 60 * 1000); if (window.Connectivity) window.Connectivity.onChange((on) => { ui(); if (on) { setTimeout(sync, 600); setTimeout(warm, 4000); } }); });
+  ready.then(() => { setTimeout(() => { try { const k = 'wt.pinNag'; if (!isOff() && Storage.getAccessToken() && window.Offline && window.Offline.isReady() && !window.Offline.auth.hasPin() && !sessionStorage.getItem(k) && !document.querySelector('.hwp-ov')) { sessionStorage.setItem(k, '1'); window.WTOfflineLogin.pinSheet().then(ui); } } catch (e) { /* never block */ } }, 4000); ui(); setInterval(ui, 1500); setTimeout(() => { warm(); sync(); }, 2500); setInterval(() => { sync(); }, 30000); setInterval(warm, 10 * 60 * 1000); if (window.Connectivity) window.Connectivity.onChange((on) => { ui(); if (on) { setTimeout(sync, 600); setTimeout(warm, 4000); } }); });
 })(window, document);
