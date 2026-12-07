@@ -289,10 +289,12 @@
   const SL = { tab: 'new' };
   V.sell = async (pg) => {
     if (pg.dataset.inner) return origSell(pg);
-    SL.tab = location.hash.split('/')[2] === 'history' ? 'history' : 'new';
-    pg.innerHTML = `<div class="wt-hubtabs two"><button data-t="new" class="${SL.tab === 'new' ? 'on' : ''}"><i>${IC('pos', 18)}</i><span><b>New sale</b><small>refill, bottles, cartons</small></span></button><button data-t="history" class="${SL.tab === 'history' ? 'on' : ''}"><i>${IC('receipt', 18)}</i><span><b>Sales history</b><small>receipts, returns, voids</small></span></button></div><div id="sbx"></div>`;
+    { const h2 = location.hash.split('/')[2]; SL.tab = h2 === 'history' ? 'history' : h2 === 'hold' ? 'hold' : 'new'; }
+    pg.innerHTML = `<div class="wt-hubtabs"><button data-t="new" class="${SL.tab === 'new' ? 'on' : ''}"><i>${IC('pos', 18)}</i><span><b>Sale</b><small>refill, bottles, cartons</small></span></button><button data-t="hold" class="${SL.tab === 'hold' ? 'on' : ''}"><i>${IC('clock', 18)}</i><span><b>Hold Sales <em class="hcnt chip warn" hidden></em></b><small>parked sales</small></span></button><button data-t="history" class="${SL.tab === 'history' ? 'on' : ''}"><i>${IC('receipt', 18)}</i><span><b>Sales history</b><small>receipts, returns, voids</small></span></button></div><div id="sbx"></div>`;
     const box = $('#sbx', pg); box.dataset.inner = '1';
     pg.querySelectorAll('.wt-hubtabs [data-t]').forEach((b) => b.onclick = () => { SL.tab = b.dataset.t; setHash('#/sell/' + SL.tab); V.sell(pg); });
+    if (window.WT.hold) window.WT.hold.badge();
+    if (SL.tab === 'hold') { if (window.WT.hold) return window.WT.hold.view(box); }
     if (SL.tab === 'new') return origSell(box);
     try { const { data } = await Api.get('/water/sales', { ...qs(), limit: 60 }); const items = list(data.sales || data), t0 = new Date(); t0.setHours(0, 0, 0, 0); const td = items.filter((s) => s.status !== 'VOIDED' && new Date(s.soldAt) >= t0);
       box.innerHTML = `<div class="wt-kpi" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">${O.kpi('Sales today', fmt(td.length), 'completed', '#1570ef')}${O.kpi('Money today', money(td.reduce((a, s) => a + (s.total || 0), 0)), 'all payment types', '#2fc255')}${O.kpi('On account today', money(td.reduce((a, s) => a + (s.onCredit || 0), 0)), 'still to collect', '#ffb21f')}</div><div id="hist"></div>`; } catch (e) { box.innerHTML = '<div id="hist"></div>'; }
