@@ -27,7 +27,7 @@
   const kvSet = (k, v) => db().then((d) => new Promise((res) => { const t = d.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = () => res(true); t.onerror = () => res(false); })).catch(() => false);
 
   const fresh = () => ({ tank: {}, stock: {}, batches: {}, sales: [], n: 0 });
-  let X = { out: [], bad: [], L: fresh(), kind: {}, idmap: {} };
+  let X = { out: [], bad: [], L: fresh(), kind: {}, idmap: {}, offIds: {} };
   const ready = kvGet('state').then((s) => { if (s) X = Object.assign(X, s); }).catch(() => {});
   const persist = () => kvSet('state', X);
   const sig = (path, q) => path + '?' + JSON.stringify(Object.keys(q || {}).sort().map((k) => [k, q[k]]));
@@ -41,6 +41,7 @@
   const catalogNow = async () => { const c = await cachedData('/water/sales/catalog'); return (c && c.data) || { products: [], refillSizes: [] }; };
 
   function overlay(path, r) {
+    if (r && r.data && X.offIds && Object.keys(X.offIds).length) { const d0 = r.data, arr = /^\/water\/(sales|production)$/.test(path) && (d0.items || d0.sales || d0.batches); if (Array.isArray(arr)) arr.forEach((s) => { const o = X.offIds[s.id]; if (o) { s.offline = true; s.offlineRef = o.ref; } }); const one = d0.sale || d0.batch; if (one && X.offIds[one.id]) { one.offline = true; one.offlineRef = X.offIds[one.id].ref; } }
     if (!r || !r.data || !(X.out.length || Object.keys(X.L.batches).length)) return r; const L = X.L, d = r.data;
     if (path === '/water/tanks' || path === '/water/dashboard') {
       const arr = d.tanks || (d.dashboard && d.dashboard.tanks);
@@ -74,14 +75,14 @@
   };
 
   /* ---------------- writes: send now, or keep in the outbox ---------------- */
-  const EM = [[/^\/water\/receipts$/, 'receipt'], [/^\/water\/transfers$/, 'transfer'], [/^\/water\/purifications$/, 'purify'], [/^\/water\/production$/, 'bnew'], [/^\/water\/production\/([^/]+)\/(approve|start|record|inspect)$/, 'bstep'], [/^\/water\/finished-goods\/(receipts|transfers|adjustments)$/, 'fg'], [/^\/water\/sales$/, 'sale'], [/^\/water\/expenses$/, 'exp']];
+  const EM = [[/^\/water\/receipts$/, 'receipt'], [/^\/water\/transfers$/, 'transfer'], [/^\/water\/purifications$/, 'purify'], [/^\/water\/production$/, 'bnew'], [/^\/water\/production\/([^/]+)\/(approve|start|record|inspect)$/, 'bstep'], [/^\/water\/finished-goods\/(receipts|transfers|adjustments)$/, 'fg'], [/^\/water\/sales$/, 'sale'], [/^\/water\/expenses$/, 'exp'], [/^\/water\/materials\/([^/]+)\/adjust$/, 'gen'], [/^\/water\/material-purchases$/, 'gen'], [/^\/water\/material-purchases\/([^/]+)\/(receive|payments)$/, 'gen'], [/^\/water\/tanks\/([^/]+)\/adjust$/, 'tadj']];
   Api.post = async function (path, body, opts) {
     const m = EM.find((e) => e[0].test(path)); if (!m) return origPost(path, body, opts);
     await ready; const linked = /tmp_/.test(path + JSON.stringify(body || {}));
     if (!X.out.length && !isOff() && !linked) { try { return await origPost(path, body, opts); } catch (e) { if (!net(e)) throw e; } }
     const b = clone(body || {}), key = (opts && opts.idempotencyKey) || Api.newIdempotencyKey(), at = new Date().toISOString();
     const data = await apply(m[1], path, b, at); if (m[1] === 'sale') b.soldAt = at;
-    X.out.push({ id: tmp('q'), path, body: b, key, kind: m[1], at, tmpId: m[1] === 'bnew' ? data.batch.id : undefined, label: describe(m[1], path, b, data) });
+    X.out.push({ id: tmp('q'), path, body: b, key, kind: m[1], at, tmpId: m[1] === 'bnew' ? data.batch.id : (data.purchase && data.purchase.id) || undefined, refNo: data.sale ? data.sale.saleNo : data.batch ? data.batch.batchNo : undefined, tot: data.sale ? data.sale.total : undefined, label: describe(m[1], path, b, data) });
     await persist(); ui(); if (!isOff()) setTimeout(sync, 300);
     return { success: true, message: 'Saved on this device. It uploads when the internet is back.', data, offline: true };
   };
@@ -95,7 +96,7 @@
       const ts = await tanksNow(), f = ts.find((t) => t.id === from); if (f && out > (f.availableLitres != null ? f.availableLitres : f.currentLitres) + 0.001) throw bad(f.name + ' holds only ' + r3(f.currentLitres) + ' L (including work not yet uploaded).');
       tankDelta(from, -out); tankDelta(to, inn); return kind === 'transfer' ? { transfer: { id: tmp('t') } } : { purification: { id: tmp('p'), status: 'COMPLETED' } };
     }
-    if (kind === 'bnew') { const p = await product(b.productId); const id = tmp('b'); L.batches[id] = { id, batchNo: 'OFFLINE-' + String(L.n).padStart(3, '0'), status: 'DRAFT', plannedUnits: +b.plannedUnits, tankId: b.tankId, product: { id: b.productId, name: p.name || 'Product', volumeLitres: p.volumeLitres || 0.5 }, awaitingTransferUnits: 0, qualityRequirements: p.qualityRequirements || [], createdAt: at, offline: true }; return { batch: clone(L.batches[id]) }; }
+    if (kind === 'bnew') { const p = await product(b.productId); const id = tmp('b'); L.batches[id] = { offline: true, pending: true, id, batchNo: 'OFFLINE-' + String(L.n).padStart(3, '0'), status: 'DRAFT', plannedUnits: +b.plannedUnits, tankId: b.tankId, product: { id: b.productId, name: p.name || 'Product', volumeLitres: p.volumeLitres || 0.5 }, awaitingTransferUnits: 0, qualityRequirements: p.qualityRequirements || [], createdAt: at, offline: true }; return { batch: clone(L.batches[id]) }; }
     if (kind === 'bstep') {
       const mm = EM[4][0].exec(path), id = mm[1], step = mm[2]; let bt = L.batches[id];
       if (!bt) { const c = await kvGet('p:/water/production/' + id); bt = Object.assign({ id }, (c && c.data && c.data.batch) || {}); }
@@ -110,6 +111,8 @@
       if (what === 'transfers') { const u = (+b.units || 0) + (+b.cartons || 0) * (await cartonSize(b.productId)); stockDelta(b.productId, b.fromLocation, -u); stockDelta(b.productId, b.toLocation, u); return { transfer: { id: tmp('f') } }; }
       const inn = ['FOUND', 'CUSTOMER_RETURN'].includes(b.category); stockDelta(b.productId, b.location, inn ? +b.units : -b.units); return { adjustment: { id: tmp('f') } };
     }
+    if (kind === 'gen') return { saved: true, purchase: /material-purchases$/.test(path) ? { id: tmp('m'), status: 'DRAFT' } : undefined };
+    if (kind === 'tadj') { tankDelta(path.split('/')[3], +b.deltaLitres || 0); return { saved: true }; }
     if (kind === 'sale') return { sale: await offlineSale(b, at) };
     return { expense: { id: tmp('e'), status: 'POSTED' } };
   }
@@ -128,10 +131,11 @@
     dl.forEach(([pid, u]) => stockDelta(pid, 'SHOP_FLOOR', -u));
     if (litres > 0) { const ts = (await tanksNow()).filter((t) => t.kind === 'PURIFIED' && t.currentLitres > 0); let need = litres; for (const t of ts) { const x = Math.min(need, t.currentLitres); tankDelta(t.id, -x); need -= x; if (need <= 0) break; } }
     const pays = (b.payments || []).filter((p) => p.amount > 0), total = r2(pays.reduce((s, p) => s + p.amount, 0)), credit = r2(pays.filter((p) => p.method === 'CREDIT').reduce((s, p) => s + p.amount, 0));
-    const sale = { id: tmp('s'), saleNo: 'OFF-' + String(L.n).padStart(4, '0'), status: 'COMPLETED', branchId: b.branchId, customer: null, soldAt: at, note: '', lines, gross: total, discount: 0, total, returns: 0, netTotal: total, payments: pays.map((p) => ({ method: p.method, amount: p.amount, reference: p.reference || '' })), paid: r2(total - credit), onCredit: credit, refillRevenue: 0, bottledRevenue: 0, refillLitres: litres, voided: null, offline: true };
+    const sale = { offline: true, pending: true, id: tmp('s'), saleNo: 'OFF-' + String(L.n).padStart(4, '0'), status: 'COMPLETED', branchId: b.branchId, customer: null, soldAt: at, note: '', lines, gross: total, discount: 0, total, returns: 0, netTotal: total, payments: pays.map((p) => ({ method: p.method, amount: p.amount, reference: p.reference || '' })), paid: r2(total - credit), onCredit: credit, refillRevenue: 0, bottledRevenue: 0, refillLitres: litres, voided: null, offline: true };
     L.sales.unshift(sale); return clone(sale);
   }
   function describe(kind, path, b, d) {
+    if (kind === 'gen' || kind === 'tadj') return 'Saved: ' + path.replace('/water/', '');
     if (kind === 'receipt') return 'Water received: ' + r3((+b.deliveredLitres || 0) - (+b.deliveryLossLitres || 0)) + ' L';
     if (kind === 'transfer') return 'Water moved: ' + b.litres + ' L';
     if (kind === 'purify') return 'Purified ' + b.inputLitres + ' L';
@@ -148,24 +152,44 @@
   async function sync() {
     await ready; if (syncing || isOff() || !X.out.length) { ui(); return; }
     if (!Storage.getAccessToken()) { if (!warned) { warned = true; toast('Sign in online to upload the work saved on this device.', 'warning'); } ui(); return; }
-    syncing = true; ui(); let sent = 0;
+    syncing = true; ui(); let sent = 0; const done = [];
     try {
+      for (let pass = 0; pass < 2; pass += 1) {
+      if (pass === 1) { if (X.out.length) break; const again = X.bad.filter((i) => !i._auto && !/depends on an earlier/.test(i.error || '')); if (!again.length) break; again.forEach((i) => { i._auto = 1; delete i.error; X.out.push(i); }); X.bad = X.bad.filter((i) => !again.includes(i)); await persist(); } // one automatic second try for anything the server refused
       while (X.out.length) {
         const it = X.out[0], path = sub(it.path), body = sub(it.body);
         if (/tmp_/.test(path + JSON.stringify(body))) { X.out.shift(); X.bad.push({ ...it, error: 'It depends on an earlier step that was not accepted.' }); await persist(); continue; }
-        try { const r = await origPost(path, body, { idempotencyKey: it.key }); if (it.tmpId && r && r.data && r.data.batch) X.idmap[it.tmpId] = r.data.batch.id; X.out.shift(); sent += 1; }
-        catch (e) { if (net(e)) break; X.out.shift(); X.bad.push({ ...it, error: (e && e.message) || 'Rejected by the server' }); }
+        try { const r = await origPost(path, body, { idempotencyKey: it.key }); const rd = (r && r.data) || {}, real = rd.batch || rd.purchase; if (it.tmpId && real) X.idmap[it.tmpId] = real.id; if (it.kind === 'sale' && rd.sale) { X.offIds[rd.sale.id] = { ref: it.refNo }; done.push({ k: 'sale', ref: it.refNo, no: rd.sale.saleNo, total: rd.sale.total != null ? rd.sale.total : it.tot }); } else if (it.kind === 'bnew' && rd.batch) { X.offIds[rd.batch.id] = { ref: it.refNo }; done.push({ k: 'batch', ref: it.refNo, no: rd.batch.batchNo }); } else done.push({ k: 'other', label: it.label }); X.out.shift(); sent += 1; }
+        catch (e) { if (net(e) || [401, 408, 425, 429].includes(e && e.status) || (e && e.status >= 500)) break; /* temporary problem: keep it queued, try again later */ X.out.shift(); X.bad.push({ ...it, error: (e && e.message) || 'Rejected by the server' }); }
         await persist(); ui();
+      }
       }
     } finally { syncing = false; }
     if (!X.out.length) { X.L = fresh(); X.idmap = {}; await persist(); warm(); }
-    if (sent) toast(sent + ' saved record' + (sent > 1 ? 's' : '') + ' uploaded.'); if (X.bad.length) toast(X.bad.length + ' record(s) need attention. Tap the status at the top.', 'warning');
+    if (sent) summary(done); if (X.bad.length) toast(X.bad.length + ' record(s) need attention. Tap the status at the top.', 'warning');
     ui(); window.dispatchEvent(new CustomEvent('wtoffline:synced', { detail: { sent } }));
   }
   async function warm() {
     if (isOff() || !Storage.getAccessToken()) return; const q = { branchId: branch() };
     for (const [p, x] of [['/business/profile'], ['/water/tanks', q], ['/water/products', { ...q, limit: 200 }], ['/water/materials', { ...q, limit: 200 }], ['/water/sales/catalog', q], ['/water/customers', { ...q, status: 'active', limit: 200 }], ['/water/sales/pay-context', q], ['/water/settings', q], ['/water/dashboard', q], ['/water/purification-lines', { ...q, status: 'active' }], ['/water/production', { ...q, limit: 60 }], ['/water/sales', { ...q, limit: 60 }], ['/water/finished-goods/stock', q]]) { try { await Api.get(p, x, { background: true }); } catch (e) { /* ignore */ } }
     X.warmAt = Date.now(); X.warmN = 13; await persist(); ui();
+  }
+
+    /* ---------------- clear alert once everything uploaded ---------------- */
+  function summary(done) {
+    const old = document.querySelector('.hwp-ov.wt-sum'); if (old) old.remove();
+    const sales = done.filter((d) => d.k === 'sale'), bat = done.filter((d) => d.k === 'batch'), oth = done.filter((d) => d.k !== 'sale' && d.k !== 'batch');
+    const tot = r2(sales.reduce((a, d) => a + (+d.total || 0), 0)), bad = X.bad.length;
+    const ln = (d) => `<div class="wt-ofl-row" style="padding:6px 0"><span style="flex:1">${esc(d.ref || d.label)}</span><b style="flex:none">${d.no ? '&rarr; ' + esc(d.no) : ''}</b></div>`;
+    const ov = document.createElement('div'); ov.className = 'hwp-ov wt-sum';
+    ov.innerHTML = `<div class="hwp-card" role="dialog" aria-modal="true"><div class="hwp-head"><div class="hwp-ico">&#10003;</div><div style="flex:1;min-width:0"><h3>${bad ? 'Uploaded, with ' + bad + ' to check' : 'All offline work is uploaded'}</h3><p>The internet is back and your saved work reached the server.</p></div></div>
+      <div class="hwp-body">${sales.length ? `<b>${sales.length} sale${sales.length > 1 ? 's' : ''} made offline &middot; KES ${tot.toLocaleString()}</b><div style="margin:4px 0 12px">${sales.map(ln).join('')}<div class="mut" style="font-size:12px;margin-top:4px">Provisional receipts are now official sales in Sales history (filter: Offline).</div></div>` : ''}
+      ${bat.length ? `<b>${bat.length} bottling batch${bat.length > 1 ? 'es' : ''} made offline</b><div style="margin:4px 0 12px">${bat.map(ln).join('')}</div>` : ''}
+      ${oth.length ? `<b>${oth.length} other record${oth.length > 1 ? 's' : ''} (receiving, purification, stock, expenses)</b><div style="margin:4px 0 12px">${oth.map(ln).join('')}</div>` : ''}
+      ${bad ? `<div class="hwp-busy on" style="margin-top:6px">${bad} record${bad > 1 ? 's were' : ' was'} refused by the server. Open the Offline centre, then Needs attention.</div>` : ''}</div>
+      <div class="hwp-foot"><button type="button" class="hwp-btn p" data-ok>OK</button></div></div>`;
+    document.body.appendChild(ov);
+    ov.querySelector('[data-ok]').onclick = () => { ov.remove(); window.dispatchEvent(new Event('hashchange')); };
   }
 
   /* ---------------- status pill + OFFLINE CENTRE (same idea as the hardware "Till offline centre") ---------------- */
@@ -241,6 +265,6 @@
   }
 
   window.addEventListener('offline', () => { ui(); toast('No internet. You can keep working: everything is saved on this device.', 'warning'); }); window.addEventListener('online', () => { ui(); if (window.Connectivity) window.Connectivity.check(); });
-  window.WTOffline = { status: () => ({ offline: isOff(), waiting: X.out.length, attention: X.bad.length, ready: isReady() }), panel, sync, warm, pending: () => X.out.slice() };
-  ready.then(() => { setTimeout(() => { try { const k = 'wt.pinNag'; if (!isOff() && Storage.getAccessToken() && window.Offline && window.Offline.isReady() && !window.Offline.auth.hasPin() && !sessionStorage.getItem(k) && !document.querySelector('.hwp-ov')) { sessionStorage.setItem(k, '1'); window.WTOfflineLogin.pinSheet().then(ui); } } catch (e) { /* never block */ } }, 4000); ui(); setInterval(ui, 1500); setTimeout(() => { warm(); sync(); }, 2500); setInterval(() => { sync(); }, 30000); setInterval(warm, 10 * 60 * 1000); if (window.Connectivity) window.Connectivity.onChange((on) => { ui(); if (on) { setTimeout(sync, 600); setTimeout(warm, 4000); } }); });
+  window.WTOffline = { _summary: summary, status: () => ({ offline: isOff(), waiting: X.out.length, attention: X.bad.length, ready: isReady() }), panel, sync, warm, pending: () => X.out.slice() };
+  ready.then(() => { setTimeout(() => { try { const k = 'wt.pinNag'; if (!isOff() && Storage.getAccessToken() && window.Offline && window.Offline.isReady() && !window.Offline.auth.hasPin() && !sessionStorage.getItem(k) && !document.querySelector('.hwp-ov')) { sessionStorage.setItem(k, '1'); window.WTOfflineLogin.pinSheet().then(ui); } } catch (e) { /* never block */ } }, 4000); ui(); setInterval(ui, 1500); setTimeout(() => { warm(); sync(); }, 2500); setInterval(() => { sync(); }, 30000); setInterval(warm, 10 * 60 * 1000); if (window.Connectivity) window.Connectivity.onChange((on) => { ui(); if (on) { if (X.out.length) toast('Internet is back. Uploading ' + X.out.length + ' saved record(s)...', 'info'); setTimeout(sync, 600); setTimeout(warm, 4000); } }); });
 })(window, document);
