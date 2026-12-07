@@ -175,3 +175,20 @@
 .wt-ofl-card .wt-ofl-row, .wt-ofl-card > div > div:not(.hwp-head):not(.hwp-foot) { margin-left: 0; }
 .wt-ofl-card .hwp-foot { position: sticky; bottom: 0; }
 @media (max-width: 560px) { .hwp-card { max-height: 86vh; } }
+
+
+/* ===== v3: the shared offline centre (core modal) in water colours, compact + scrollable ===== */
+.ofl-chip { display: none !important; }
+.modal { display: flex; flex-direction: column; max-height: min(80vh, 560px); max-width: 460px; border-radius: 18px; overflow: hidden; }
+.modal-header { flex: none; background: #0a0a0b; color: #fff; padding: 12px 16px; border-bottom: 4px solid #1570ef; }
+.modal-header h3 { color: #fff; font-size: 16px; }
+.modal-header .modal-close { color: #fff; }
+.modal-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px 16px; }
+.modal-footer { flex: none; padding: 10px 16px; }
+.modal .btn-primary { background: #1570ef; border-color: #175cd3; }
+.ofl-row { font-size: 13px; padding: 5px 0; }
+.hwp-head h3 { color: #fff; }
+.modal .btn-primary, .hwp-btn.p { color: #fff; }
+.modal { border-top: 0; }
+.modal-header { border-top: 0; margin: 0; }
+.modal .btn.btn-primary, .modal button.btn-primary { color:#fff !important; }

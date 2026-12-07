@@ -181,7 +181,43 @@
     p.title = 'Open the offline centre';
   }
   const row = (ok, t, sub, btn) => `<div class="wt-ofl-row"><span style="width:22px;height:22px;border-radius:50%;display:grid;place-items:center;color:#fff;font-weight:800;background:${ok ? '#1f9d55' : '#f0a41c'}">${ok ? '&#10003;' : '!'}</span><div style="flex:1"><b style="display:block">${t}</b><span style="color:#757a88;font-size:12px">${sub}</span></div>${btn || ''}</div>`;
+  /* The pill opens the SAME "Till offline centre" every other business uses (js/core/offline-ui.js); a water block is added under it. */
+  function blockHtml() {
+    const need = X.out.length && !Storage.getAccessToken() && !isOff(), ver = window.WTPWA && window.WTPWA.version ? window.WTPWA.version() : '';
+    const r = (a, b) => `<div class="ofl-row"><span>${a}</span><span>${b}</span></div>`;
+    return `<h4 style="margin:16px 0 4px">Water data on this device</h4>
+      ${r('Saved water data', X.warmAt ? 'Saved ' + ago(X.warmAt) + ' · ' + (X.warmN || 0) + ' lists' : '<b>Not saved yet</b>')}
+      ${r('App version', esc(ver || 'Latest installed'))}
+      ${r('Saved work waiting', X.out.length)}
+      ${need ? '<p class="ofl-help">Sign in online once to upload the saved work. <a href="../login.html?online=1"><b>Sign in</b></a></p>' : ''}
+      ${X.out.map((i) => `<div class="ofl-issue">${esc(i.label)} <span class="text-xs text-muted">${new Date(i.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span></div>`).join('')}
+      ${X.bad.length ? `<h4 style="margin:14px 0 0;color:#b42318">Needs attention (${X.bad.length})</h4>${X.bad.map((i, k) => `<div class="ofl-issue"><b>${esc(i.label)}</b><br><span style="color:#b42318">${esc(i.error)}</span><br><button class="btn btn-ghost btn-sm" data-r="${k}">Retry</button><button class="btn btn-ghost btn-sm" data-x="${k}">Discard</button></div>`).join('')}` : ''}
+      <div class="ofl-acts"><button class="btn btn-primary btn-sm" data-w="prep" ${isOff() ? 'disabled' : ''}>${X.warmAt ? 'Refresh water data' : 'Prepare this device'}</button><button class="btn btn-secondary btn-sm" data-w="up" ${isOff() || !X.out.length ? 'disabled' : ''}>Upload now</button><button class="btn btn-secondary btn-sm" data-w="upd">Check for update</button></div>`;
+  }
   function panel() {
+    if (!(window.OfflineUI && window.OfflineUI.openCenter && window.UI && window.UI.openModal)) return oldPanel();
+    window.OfflineUI.openCenter();
+    const box = $('#ofl-center'); if (!box) return oldPanel();
+    const mo = new MutationObserver(inject);
+    function inject() {
+      const b = $('#ofl-center'); if (!b) { mo.disconnect(); return; } if (b.querySelector('#wt-block')) return;
+      mo.disconnect(); const w = document.createElement('div'); w.id = 'wt-block'; w.innerHTML = blockHtml(); b.appendChild(w);
+      const again = () => { w.remove(); inject(); };
+      w.querySelectorAll('[data-w]').forEach((btn) => { btn.onclick = async () => {
+        const a = btn.dataset.w; btn.disabled = true;
+        if (a === 'prep') { await warm(); toast('This device is ready for offline work.'); }
+        if (a === 'up') await sync();
+        if (a === 'upd') { if (window.WTPWA && window.WTPWA.check) { window.WTPWA.check(); toast('Checking for updates...', 'info'); } }
+        again();
+      }; });
+      w.querySelectorAll('[data-r]').forEach((btn) => { btn.onclick = async () => { const it = X.bad.splice(+btn.dataset.r, 1)[0]; delete it.error; X.out.push(it); await persist(); sync(); ui(); again(); }; });
+      w.querySelectorAll('[data-x]').forEach((btn) => { btn.onclick = async () => { if (!confirm('Discard this record? It will not be uploaded.')) return; X.bad.splice(+btn.dataset.x, 1); await persist(); ui(); again(); }; });
+      mo.observe(b, { childList: true });
+    }
+    inject();
+  }
+
+  function oldPanel() {
     const old = $('.wt-ofl-card'); if (old) old.remove(); const d = document.createElement('div'); d.className = 'wt-ofl-card';
     const ver = window.WTPWA && window.WTPWA.version ? window.WTPWA.version() : '', need = X.out.length && !Storage.getAccessToken() && !isOff();
     d.innerHTML = `<div style="padding:0;overflow:auto"><div class="hwp-head"><div class="hwp-ico">&#9889;</div><div style="flex:1"><h3>Offline centre</h3><p>${isOff() ? 'No internet. This device keeps working.' : isReady() ? 'This device can keep working if the internet drops.' : 'Set up this device to work without internet.'}</p></div><button class="hwp-x" id="wcl" aria-label="Close">&times;</button></div>

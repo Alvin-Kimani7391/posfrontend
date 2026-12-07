@@ -4,7 +4,7 @@
  * Cross-origin: only well-known CDNs (icons/fonts/scanner lib), stale-while-revalidate.
  * Place in the SAME folder as dashboard.html (the site root). Bump VERSION on every deploy.
  */
-const VERSION = 'v6.6.2-water-offline-pin';
+const VERSION = 'v6.6.3-water-offline-pin';
 /** What changed in this release. The page shows these lines in the update prompt and again once, after the update is applied.
  *  Edit this list togethser with VERSION on every deploy. */
 const NOTES = [
@@ -15,24 +15,7 @@ const NOTES = [
   'Water: new Stock movements page (bottled products, raw materials and water in tanks, in and out with balances)',
   'Water: Reports now has an All sales tab with search, filters, totals and full sale details',
   'Water: archive bottle products you no longer sell (and restore them any time)',
-  'Fixed: selling a carton no longer fails with "Payments must equal the sale total"',
-  'The installed app now carries your shop name; older installs are asked to reinstall once',
-  'Inventory and Products now work offline: view stock, receive and adjust stock, and it uploads when the internet returns',
-  'Fixed: the app no longer wrongly says you are offline when your internet is working',
-  'Much faster till: products appear the instant you search or scan, and completing a sale is quicker',
-  'New Access control page: choose what each employee can do, set groups, and change a whole role at once',
-  'Much faster: pages open instantly and stop re-downloading files on every tap',
-  'Log out is now instant',
-  'Phone app feel: install prompt, smooth taps, and expandable sale cards in Reports > All sales',
-  'Pages and content now open much faster: menu pages load instantly from the saved copy',
-  'Phone menu: Reports now sits between Products and Inventory; Employees removed from the bottom bar',
-  'Phone top bar is cleaner: branch picker and offline set-up button removed',
-  'Sales screen redesigned for phones: big cart, clean search list, one Hold button, quick Pay bar and bottom-sheet payment',
-  'Add product window on the Sales screen: scan barcode or QR code with the camera, and copy the name into SKU in one tap',
-
-
-
- 
+  'Fixed: selling a carton no longer fails with "Payments must equal the sale total"', 
 ];
 const META_CACHE = 'kenya-pos-meta';
 const CACHE = `kenya-pos-${VERSION}`;
