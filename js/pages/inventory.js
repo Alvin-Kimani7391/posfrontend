@@ -22,7 +22,7 @@
  */
 (function () {
   let handoffAction = '';
-  const state = { view: 'stock', page: 1, limit: 10, search: '', location: '', productId: '', productName: '', mv: { search: '', categoryId: '', type: '', from: '', to: '' } };
+  const state = { view: 'stock', page: 1, limit: 10, search: '', location: '', productId: '', productName: '', mv: { search: '', categoryId: '', type: '', from: '', to: '' }, sus: { days: 90, threshold: (() => { try { const v = Number(localStorage.getItem('pos.inv.suspectThreshold')); return v >= 1 ? v : 10000; } catch { return 10000; } })() } };
   // opened from Products > "View stock":  inventory.html?productId=...&search=...
   try {
     const q = new URLSearchParams(window.location.search);
@@ -148,6 +148,7 @@
           ${wh() ? '<button class="tab-btn" data-view="warehouse">Warehouse</button>' : ''}
           <button class="tab-btn" data-view="lowstock">Low stock</button>
           <button class="tab-btn" data-view="movements">Movements</button>
+          <button class="tab-btn" data-view="suspect">Suspected stock</button>
           <button class="tab-btn" data-view="transfers">${wh() ? 'Branch transfers' : 'Transfers'}</button>
           ${wh() ? '<button class="tab-btn" data-view="locmoves">Warehouse moves</button>' : ''}
           <button class="tab-btn" data-view="preturns" data-requires-permission="purchases.view">Purchase returns</button>
@@ -225,6 +226,7 @@
     if (state.view === 'warehouse') return renderWarehouseStock();
     if (state.view === 'lowstock') return renderLowStock();
     if (state.view === 'movements') return renderMovements();
+    if (state.view === 'suspect') return renderSuspected();
     if (state.view === 'transfers') return renderTransfers();
     if (state.view === 'locmoves') return renderLocationMoves();
     if (state.view === 'preturns') return renderPurchaseReturns();
@@ -390,6 +392,23 @@
         try { window.history.replaceState({}, '', window.location.pathname); } catch { /* ignore */ }
         renderToolbar(); state.page = 1; renderMovements();
       });
+    } else if (state.view === 'suspect') {
+      const sus = state.sus;
+      toolbar.innerHTML = `
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;width:100%">
+          <label class="text-sm text-secondary" style="display:flex;flex-direction:column;gap:2px">Flag quantities above<input class="input" id="sus-threshold" type="number" min="1" step="1" inputmode="numeric" value="${esc(sus.threshold)}" style="width:150px" /></label>
+          <label class="text-sm text-secondary" style="display:flex;flex-direction:column;gap:2px">Received in<select class="select" id="sus-days" style="min-width:150px">
+            ${[[7, 'Last 7 days'], [30, 'Last 30 days'], [90, 'Last 90 days'], [180, 'Last 6 months'], [365, 'Last year']].map(([d, l]) => `<option value="${d}" ${Number(sus.days) === d ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+          <button type="button" class="btn btn-primary btn-sm" id="sus-scan">Scan again</button>
+        </div>`;
+      document.getElementById('sus-threshold').addEventListener('change', (e) => {
+        const v = Math.floor(Number(e.target.value));
+        sus.threshold = v >= 1 ? v : 10000; e.target.value = sus.threshold;
+        try { localStorage.setItem('pos.inv.suspectThreshold', String(sus.threshold)); } catch { /* ignore */ }
+        renderSuspected();
+      });
+      document.getElementById('sus-days').addEventListener('change', (e) => { sus.days = Number(e.target.value) || 90; renderSuspected(); });
+      document.getElementById('sus-scan').addEventListener('click', () => renderSuspected());
     } else {
       toolbar.innerHTML = '';
     }
@@ -704,8 +723,8 @@
   async function renderMovements() {
     const body = document.getElementById('view-body');
     const showLoc = wh();
-    const cols = showLoc ? 8 : 7;
-    body.innerHTML = tableShell(showLoc ? ['Date', 'Product', 'Where', 'Type', 'Qty', 'Balance', 'Details', 'By'] : ['Date', 'Product', 'Type', 'Qty', 'Balance', 'Details', 'By'], cols, 6);
+    const cols = showLoc ? 9 : 8;
+    body.innerHTML = tableShell(showLoc ? ['Date', 'Product', 'Where', 'Type', 'Qty', 'Batch', 'Balance', 'Details', 'By'] : ['Date', 'Product', 'Type', 'Qty', 'Batch', 'Balance', 'Details', 'By'], cols, 6);
 
     const branchId = window.AppShell.getActiveBranchId();
     const ticket = (renderMovements.ticket = (renderMovements.ticket || 0) + 1); // a slower, older answer must never overwrite a newer filter
@@ -726,18 +745,20 @@
         tbody.innerHTML = `<tr><td colspan="${cols}">${window.UI.emptyStateHtml({ icon: 'inventory', title: 'No movements found', message: 'Try a different product, category or date range.' })}</td></tr>`;
       } else {
         tbody.innerHTML = data.items.map((m) => `
-          <tr>
+          <tr${isAbnormalMove(m) ? ' style="background:rgba(220,38,38,.07)"' : ''}>
             <td class="text-sm">${window.UI.formatDateTime(m.createdAt)}</td>
             <td class="text-sm">${m.productId && m.productId._id ? `<button type="button" class="mv-pick" data-pid="${esc(m.productId._id)}" data-pname="${esc(m.productId.name || '')}" title="Show movements for this product only" style="all:unset;cursor:pointer;color:var(--color-primary,#ff6600);font-weight:500;text-decoration:underline dotted;text-underline-offset:3px">${window.UI.escapeHtml(m.productId.name || '—')}</button>` : window.UI.escapeHtml(m.productId?.name || '—')}</td>
             ${showLoc ? `<td>${locBadge(m.location)}${m.location === 'WAREHOUSE' && m.warehouseId?.name ? `<div class="text-sm text-muted">${esc(m.warehouseId.name)}</div>` : ''}</td>` : ''}
             <td><span class="badge badge-neutral">${esc(String(m.type).replace(/_/g, ' '))}</span></td>
-            <td class="text-sm" style="color: ${m.quantity > 0 ? 'var(--color-success)' : 'var(--color-danger)'}">${m.quantity > 0 ? '+' : ''}${m.quantity}</td>
-            <td class="text-sm">${m.newStock}</td>
+            <td class="text-sm" style="color: ${m.quantity > 0 ? 'var(--color-success)' : 'var(--color-danger)'}">${m.quantity > 0 ? '+' : ''}${Number(m.quantity).toLocaleString()}${isAbnormalMove(m) ? ' <span class="badge badge-danger" title="Unusually large quantity. See the Suspected stock tab.">&#9888; abnormal</span>' : ''}</td>
+            <td class="text-sm" data-mv-batch="${esc(m._id)}">${batchOfMove(m) ? `<span class="badge badge-neutral">${esc(batchOfMove(m))}</span>` : '<span class="text-muted">—</span>'}</td>
+            <td class="text-sm">${Number(m.newStock).toLocaleString()}</td>
             <td class="text-sm text-muted" style="max-width:260px">${esc(m.reason || '—')}</td>
             <td class="text-sm text-muted">${window.UI.escapeHtml(m.performedBy?.name || 'System')}</td>
           </tr>
         `).join('');
       }
+      fillBatchCells(tbody, data.items, ticket);
       tbody.querySelectorAll('.mv-pick').forEach((b) => b.addEventListener('click', () => {
         state.productId = b.dataset.pid; state.productName = b.dataset.pname || '';
         renderToolbar(); state.page = 1; renderMovements();
@@ -747,6 +768,213 @@
     } catch (err) {
       if (ticket !== renderMovements.ticket) return;
       body.innerHTML = window.UI.emptyStateHtml({ icon: 'alert', title: 'Could not load movements', message: err.message });
+    }
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Abnormal quantities + batches (Movements and the Suspected stock tab)
+   * A stock movement has a quantity and (for stock that came in through a batch) a batch. The batch is read from the movement note
+   * ("Batch: LOT-1") or, when the product tracks batches, from the batch record created at the same moment.
+   * ------------------------------------------------------------------ */
+  const BIG_QTY = 10000;
+  const HARD_QTY = 1000000;
+  const IN_TYPES = ['PURCHASE', 'ADJUSTMENT_IN', 'OPENING_STOCK', 'TRANSFER_IN'];
+  const isAbnormalMove = (m) => Number(m.quantity) > BIG_QTY;
+  function batchFromReason(reason) {
+    const m = /Batch:?\s+([^·\[\]]+?)\s*(?:·|\[|$)/i.exec(String(reason || ''));
+    return m ? m[1].trim() : '';
+  }
+  const batchOfMove = (m) => (m && m._batch) || batchFromReason(m && m.reason);
+  const batchCache = new Map(); // `${branchId}|${productId}` -> Promise<batches[]>
+  /** The newest batch number of a product: from its batch records, else from the newest stock-in note ("Batch: X"). null = could not look it up, '' = none yet. */
+  async function latestBatchOf(product, variant, branchId) {
+    const pid = product && product._id; if (!pid) return null;
+    let reached = false;
+    try {
+      const { data } = await window.Api.get('/batches', { branchId, productId: pid, limit: 100 }, { fresh: true });
+      reached = true;
+      const items = (data.items || []).filter((b) => !variant || !b.variantId || String(b.variantId) === String(variant._id));
+      items.sort((a, b) => new Date(b.receivedAt || b.createdAt) - new Date(a.receivedAt || a.createdAt));
+      if (items.length && items[0].batchNumber) return String(items[0].batchNumber);
+    } catch { /* no permission / offline: try the movement notes */ }
+    try {
+      const { data } = await window.Api.get('/inventory/movements', { branchId, productId: pid, limit: 50 }, { fresh: true });
+      reached = true;
+      for (const m of data.items || []) {
+        if (!(Number(m.quantity) > 0)) continue;
+        const r = /Batch:?\s+([^·\[\]]+?)\s*(?:·|\[|$)/i.exec(String(m.reason || ''));
+        if (r && r[1].trim()) return r[1].trim();
+      }
+    } catch { /* ignore */ }
+    return reached ? '' : null;
+  }
+
+  function batchesOf(branchId, productId) {
+    const k = `${branchId}|${productId}`;
+    if (!batchCache.has(k)) batchCache.set(k, window.Api.get('/batches', { branchId, productId, limit: 100 }, { fresh: true }).then((r) => r.data.items || []).catch(() => []));
+    return batchCache.get(k);
+  }
+  /** The batch record created when this stock came in (same product, same pool, within 10 minutes). '' when there is none. */
+  async function batchRecordFor(m, branchId) {
+    const pid = m.productId && (m.productId._id || m.productId);
+    if (!pid) return '';
+    const list = await batchesOf(branchId || m.branchId, pid);
+    const at = new Date(m.createdAt).getTime();
+    let best = null; let bestGap = 10 * 60 * 1000;
+    list.forEach((b) => {
+      if ((b.location || 'RETAIL') !== (m.location || 'RETAIL')) return;
+      if (m.variantId && b.variantId && String(b.variantId) !== String(m.variantId && m.variantId._id || m.variantId)) return;
+      const gap = Math.abs(new Date(b.receivedAt || b.createdAt).getTime() - at);
+      if (gap <= bestGap) { best = b; bestGap = gap; }
+    });
+    return best ? best.batchNumber : '';
+  }
+  /** Fills the Batch cells of stock-in rows whose note has no batch (looks them up in the batch records, a few products at a time). */
+  async function fillBatchCells(root, items, ticket) {
+    const branchId = window.AppShell.getActiveBranchId();
+    const todo = (items || []).filter((m) => m.quantity > 0 && IN_TYPES.includes(m.type) && !batchOfMove(m)).slice(0, 40);
+    for (const m of todo) {
+      if (ticket !== undefined && ticket !== renderMovements.ticket) return;
+      try {
+        const b = await batchRecordFor(m, branchId);
+        if (!b) continue;
+        m._batch = b;
+        const cell = root.querySelector(`[data-mv-batch="${CSS && CSS.escape ? CSS.escape(String(m._id)) : m._id}"]`);
+        if (cell) cell.innerHTML = `<span class="badge badge-neutral">${esc(b)}</span>`;
+      } catch { /* no batch record: the cell stays empty */ }
+    }
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Suspected stock: stock that came in with an abnormal quantity (above the limit, 10,000 by default), with the quantity,
+   * the batch, the exact time, the branch / location and who received it. Also lists products whose stock on hand is above the limit.
+   * ------------------------------------------------------------------ */
+  async function pagedAll(path, params, maxPages, alive) {
+    const first = (await window.Api.get(path, { ...params, page: 1, limit: 100 }, { fresh: true })).data;
+    const items = [...(first.items || [])];
+    const pages = Math.min(first.pages || 1, maxPages);
+    for (let p = 2; p <= pages; p += 4) {
+      if (!alive()) return { items, capped: false, aborted: true };
+      const chunk = [];
+      for (let k = p; k < p + 4 && k <= pages; k += 1) chunk.push(window.Api.get(path, { ...params, page: k, limit: 100 }, { fresh: true }).then((r) => r.data.items || []));
+      (await Promise.all(chunk)).forEach((a) => items.push(...a));
+    }
+    return { items, capped: (first.pages || 1) > maxPages };
+  }
+
+  async function renderSuspected() {
+    document.getElementById('pagination').innerHTML = '';
+    const body = document.getElementById('view-body');
+    const sus = state.sus; const T = sus.threshold;
+    const branchId = window.AppShell.getActiveBranchId();
+    const ticket = (renderSuspected.ticket = (renderSuspected.ticket || 0) + 1);
+    const alive = () => ticket === renderSuspected.ticket && state.view === 'suspect';
+    if (!branchId) { body.innerHTML = window.UI.emptyStateHtml({ icon: 'inventory', title: 'Select a branch', message: 'Pick a branch to look for abnormal stock.' }); return; }
+    const fmt = (n) => (Math.round((Number(n) || 0) * 1000) / 1000).toLocaleString();
+    body.innerHTML = `<div style="padding:var(--space-6)" class="text-sm text-secondary" id="sus-progress">Scanning stock received in the last ${esc(sus.days)} days for quantities above ${fmt(T)}…</div>`;
+    try {
+      const from = new Date(Date.now() - sus.days * 86400000).toISOString();
+      const branches = await getBranches();
+      const branchName = (id) => { const b = (branches || []).find((x) => String(x._id) === String(id)); return b ? b.name : ''; };
+      const [moveRes, stockRes] = await Promise.all([
+        Promise.all(IN_TYPES.map((type) => pagedAll('/inventory/movements', { branchId, type, from }, 20, alive).catch(() => ({ items: [], failed: true })))),
+        pagedAll('/inventory', { branchId }, 40, alive).catch(() => ({ items: [], failed: true })),
+      ]);
+      if (!alive()) return;
+      const moves = moveRes.flatMap((r) => r.items).filter((m) => Number(m.quantity) >= T).sort((a, b) => Number(b.quantity) - Number(a.quantity) || new Date(b.createdAt) - new Date(a.createdAt));
+      const high = stockRes.items.filter((r) => Number(r.quantity) >= T).sort((a, b) => Number(b.quantity) - Number(a.quantity));
+      const neg = stockRes.items.filter((r) => Number(r.quantity) < 0).sort((a, b) => Number(a.quantity) - Number(b.quantity));
+      const capped = moveRes.some((r) => r.capped) || stockRes.capped;
+      const failed = moveRes.some((r) => r.failed) || stockRes.failed;
+      const products = new Set([...neg.map((r) => String(r.productId && r.productId._id || r.productId)), ...moves.map((m) => String(m.productId && m.productId._id || m.productId)), ...high.map((r) => String(r.productId && r.productId._id || r.productId))]);
+      const why = (m) => {
+        const q = Number(m.quantity); const out = [];
+        if (q >= HARD_QTY) out.push('<span class="badge badge-danger">Looks like a barcode typed as quantity</span>');
+        else out.push(`<span class="badge badge-warning">Above ${fmt(T)}</span>`);
+        if (/HIGH-QTY CONFIRMED/i.test(m.reason || '')) out.push('<span class="badge badge-neutral">Cashier confirmed it</span>');
+        return out.join(' ');
+      };
+      const tile = (label, val, sub) => `<div class="card" style="flex:1;min-width:150px;padding:var(--space-3) var(--space-4)"><div class="text-sm text-secondary">${label}</div><div style="font-size:1.4rem;font-weight:700">${val}</div>${sub ? `<div class="text-sm text-muted">${sub}</div>` : ''}</div>`;
+      const showLoc = wh();
+      body.innerHTML = `
+        <div style="padding:var(--space-4) var(--space-6) 0">
+          <div style="display:flex;gap:var(--space-3);flex-wrap:wrap;margin-bottom:var(--space-4)">
+            ${tile('Suspicious stock-in entries', fmt(moves.length), `quantity above ${fmt(T)}`)}
+            ${tile('Products affected', fmt(products.size))}
+            ${tile('Largest quantity', moves.length ? fmt(moves[0].quantity) : '0', moves.length ? esc(moves[0].productId?.name || '') : '')}
+            ${tile('Products with NEGATIVE stock', `<span style="color:var(--color-danger)">${fmt(neg.length)}</span>`, 'sold or removed more than was recorded')}
+            ${tile('Products with stock on hand above the limit', fmt(high.length))}
+          </div>
+          ${failed ? '<div class="card" style="border-left:4px solid var(--color-warning,#d97706);padding:var(--space-3) var(--space-4);margin-bottom:var(--space-3)"><span class="text-sm">Some stock records could not be loaded, so this list may be incomplete. Press <strong>Scan again</strong>.</span></div>' : ''}
+          ${capped ? '<div class="card" style="border-left:4px solid var(--color-warning,#d97706);padding:var(--space-3) var(--space-4);margin-bottom:var(--space-3)"><span class="text-sm">The scan stopped at the most recent records. Choose a shorter period to be sure nothing is missed.</span></div>' : ''}
+          <h4 style="margin:var(--space-2) 0">Products with negative stock</h4>
+          <p class="text-sm text-secondary" style="margin:0 0 var(--space-3)">Stock below zero means more was sold or removed than was ever recorded as received. Check the movements, then correct it.</p>
+          <div class="table-wrap" style="border:none;border-radius:0;margin-bottom:var(--space-4)"><table class="table"><thead><tr><th>Product</th><th>Stock now</th><th>Last changed</th><th></th></tr></thead>
+            <tbody>${neg.length ? neg.map((r) => `<tr style="background:rgba(220,38,38,.06)">
+              <td class="text-sm">${esc(r.productId?.name || '—')}${r.variantId ? ' <span class="text-muted">(variant)</span>' : ''}${r.productId?.sku ? `<div class="text-sm text-muted">${esc(r.productId.sku)}</div>` : ''}</td>
+              <td class="text-sm" style="color:var(--color-danger);font-weight:700">${fmt(r.quantity)}</td>
+              <td class="text-sm text-muted">${r.updatedAt ? window.UI.formatDateTime(r.updatedAt) : '—'}</td>
+              <td style="white-space:nowrap"><button type="button" class="btn btn-secondary btn-sm mv-pick" data-pid="${esc(r.productId?._id || '')}" data-pname="${esc(r.productId?.name || '')}">See movements</button>
+                <button type="button" class="btn btn-secondary btn-sm sus-fix" data-pid="${esc(r.productId?._id || '')}" data-vid="${esc(r.variantId?._id || r.variantId || '')}" data-loc="RETAIL">Correct stock</button></td>
+            </tr>`).join('') : `<tr><td colspan="4"><span class="text-sm text-muted" style="padding:var(--space-3);display:block">No product has negative stock.</span></td></tr>`}</tbody></table></div>
+          <h4 style="margin:var(--space-2) 0">Stock received with an abnormal quantity</h4>
+          <p class="text-sm text-secondary" style="margin:0 0 var(--space-3)">Quantity, batch, exact time and place it was received. A quantity that looks like a barcode usually means a barcode was scanned or typed as the stock quantity: correct it with <strong>Correct stock</strong>.</p>
+        </div>
+        <div class="table-wrap" style="border:none;border-radius:0"><table class="table"><thead><tr>
+          <th>Product</th><th>Quantity received</th><th>Type</th><th>Batch</th><th>Received on</th><th>${showLoc ? 'Branch / location' : 'Branch'}</th><th>Received by</th><th>Stock after</th><th>Why flagged</th><th></th></tr></thead>
+          <tbody>${moves.length ? moves.map((m) => `<tr style="background:rgba(220,38,38,.06)">
+            <td class="text-sm">${m.productId && m.productId._id ? `<button type="button" class="mv-pick" data-pid="${esc(m.productId._id)}" data-pname="${esc(m.productId.name || '')}" title="Show all movements of this product" style="all:unset;cursor:pointer;color:var(--color-primary,#ff6600);font-weight:500;text-decoration:underline dotted;text-underline-offset:3px">${esc(m.productId.name || '—')}</button>` : '—'}${m.productId && m.productId.sku ? `<div class="text-sm text-muted">${esc(m.productId.sku)}</div>` : ''}</td>
+            <td class="text-sm" style="color:var(--color-danger);font-weight:700">+${fmt(m.quantity)}</td>
+            <td><span class="badge badge-neutral">${esc(String(m.type).replace(/_/g, ' '))}</span></td>
+            <td class="text-sm" data-mv-batch="${esc(m._id)}">${batchOfMove(m) ? `<span class="badge badge-neutral">${esc(batchOfMove(m))}</span>` : '<span class="text-muted">—</span>'}</td>
+            <td class="text-sm">${window.UI.formatDateTime(m.createdAt)}</td>
+            <td class="text-sm">${esc(branchName(m.branchId) || 'This branch')}<div>${locBadge(m.location)}${m.location === 'WAREHOUSE' && m.warehouseId?.name ? ` <span class="text-muted">${esc(m.warehouseId.name)}</span>` : ''}</div></td>
+            <td class="text-sm text-muted">${esc(m.performedBy?.name || 'System')}</td>
+            <td class="text-sm">${fmt(m.newStock)}</td>
+            <td class="text-sm">${why(m)}<div class="text-muted" style="max-width:240px;margin-top:2px">${esc(m.reason || '')}</div></td>
+            <td><button type="button" class="btn btn-secondary btn-sm sus-fix" data-pid="${esc(m.productId && m.productId._id || '')}" data-vid="${esc(m.variantId && m.variantId._id || m.variantId || '')}" data-loc="${esc(m.location || 'RETAIL')}">Correct stock</button></td>
+          </tr>`).join('') : `<tr><td colspan="10">${window.UI.emptyStateHtml({ icon: 'check', title: 'No abnormal stock-in found', message: `Nothing above ${fmt(T)} was received in the last ${sus.days} days.` })}</td></tr>`}</tbody></table></div>
+        <div style="padding:var(--space-4) var(--space-6) 0"><h4 style="margin:var(--space-2) 0">Products whose stock on hand is above ${fmt(T)}</h4></div>
+        <div class="table-wrap" style="border:none;border-radius:0"><table class="table"><thead><tr><th>Product</th><th>Stock now</th><th>Last changed</th><th></th></tr></thead>
+          <tbody>${high.length ? high.map((r) => `<tr>
+            <td class="text-sm">${esc(r.productId?.name || '—')}${r.productId?.sku ? `<div class="text-sm text-muted">${esc(r.productId.sku)}</div>` : ''}</td>
+            <td class="text-sm" style="color:var(--color-danger);font-weight:700">${fmt(r.quantity)}</td>
+            <td class="text-sm text-muted">${r.updatedAt ? window.UI.formatDateTime(r.updatedAt) : '—'}</td>
+            <td><button type="button" class="btn btn-secondary btn-sm mv-pick" data-pid="${esc(r.productId?._id || '')}" data-pname="${esc(r.productId?.name || '')}">See how it got there</button></td>
+          </tr>`).join('') : `<tr><td colspan="4"><span class="text-sm text-muted" style="padding:var(--space-3);display:block">No product has more than ${fmt(T)} on hand.</span></td></tr>`}</tbody></table></div>`;
+
+      body.querySelectorAll('.mv-pick').forEach((b) => b.addEventListener('click', () => {
+        if (!b.dataset.pid) return;
+        state.productId = b.dataset.pid; state.productName = b.dataset.pname || '';
+        document.querySelectorAll('.tab-btn').forEach((x) => x.classList.toggle('active', x.dataset.view === 'movements'));
+        state.view = 'movements'; state.page = 1; renderActiveView();
+      }));
+      body.querySelectorAll('.sus-fix').forEach((b) => b.addEventListener('click', async () => {
+        if (!b.dataset.pid) return;
+        window.UI.setButtonLoading(b, true, 'Opening…');
+        try {
+          const { data } = await window.Api.get(`/products/${b.dataset.pid}`, undefined, { fresh: true });
+          const product = data.product;
+          const variant = b.dataset.vid ? ((product.variants || []).find((v) => String(v._id) === String(b.dataset.vid)) || null) : null;
+          openAdjustModal({ product, variant, location: b.dataset.loc });
+        } catch (err) { window.UI.toast.error(err.message || 'Could not open the product'); }
+        finally { window.UI.setButtonLoading(b, false); }
+      }));
+      // batch numbers that are not in the movement note come from the batch records
+      (async () => {
+        for (const m of moves.slice(0, 40)) {
+          if (!alive()) return;
+          if (batchOfMove(m)) continue;
+          try {
+            const bn = await batchRecordFor(m, branchId); if (!bn) continue; m._batch = bn;
+            const cell = body.querySelector(`[data-mv-batch="${CSS && CSS.escape ? CSS.escape(String(m._id)) : m._id}"]`);
+            if (cell) cell.innerHTML = `<span class="badge badge-neutral">${esc(bn)}</span>`;
+          } catch { /* ignore */ }
+        }
+      })();
+    } catch (err) {
+      if (!alive()) return;
+      body.innerHTML = window.UI.emptyStateHtml({ icon: 'alert', title: 'Could not scan the stock', message: err.message });
     }
   }
 
@@ -1041,7 +1269,7 @@
             <div class="field"><label>Cost price (KES, optional)</label><input class="input" name="costPrice" type="number" step="0.01" min="0" /></div>
           </div>
           <div class="form-row">
-            <div class="field"><label>Batch number <span class="text-muted" id="rcv-batch-opt">(optional)</span></label><input class="input" name="batchNumber" /></div>
+            <div class="field"><label>Batch number <span class="text-muted" id="rcv-batch-opt">(optional)</span></label><div id="rcv-lastbatch" style="color:#2563eb;font-size:12.5px;font-weight:700;margin:0 0 4px;display:none"></div><input class="input" name="batchNumber" /></div>
             <div class="field"><label>Expiry date <span class="text-muted" id="rcv-exp-opt">(optional)</span></label><input class="input" name="expiryDate" type="date" /></div>
           </div>
           <div class="field-hint" id="rcv-expiry-hint" style="display:none; margin-top:calc(var(--space-2) * -1); margin-bottom:var(--space-3)"></div>
@@ -1061,8 +1289,21 @@
     modal.querySelector('[data-action="cancel"]').addEventListener('click', window.UI.closeModal);
     // Receive in any size (a 25 kg bag, a 1/4 bag, kg...): the unit picker converts to the base unit and updates the average cost.
     const uk = window.UnitKit ? window.UnitKit.attachQtyUnit({ modal, qtyInput: modal.querySelector('[name="quantity"]'), costInput: modal.querySelector('[name="costPrice"]'), mode: 'receive' }) : null;
+    let lastBatchSeq = 0;
+    const showLatestBatch = (product, variant) => { // blue "Latest batch" line above the batch box
+      const el = modal.querySelector('#rcv-lastbatch'); if (!el) return;
+      const seq = ++lastBatchSeq;
+      if (ioActive()) { el.style.display = 'none'; return; }
+      el.style.display = ''; el.textContent = 'Latest batch: checking…';
+      latestBatchOf(product, variant, branchId).then((v) => {
+        if (seq !== lastBatchSeq || !el.isConnected) return;
+        if (v === null) el.style.display = 'none';
+        else el.textContent = v ? `Latest batch: ${v}` : 'Latest batch: none recorded yet';
+      });
+    };
     const applySel = ({ product, variant }) => {
           selected = { product, variant };
+          showLatestBatch(product, variant);
           if (uk) uk.setProduct(product);
           const sf = modal.querySelector('#serials-field');
           if (sf) sf.style.display = product.trackSerialNumber ? '' : 'none';
@@ -1102,6 +1343,19 @@
         if (!serials.length) return window.UI.toast.error('Enter the serial number / IMEI of each unit');
         if (serials.length !== Number(raw.quantity)) return window.UI.toast.error(`You entered ${serials.length} serial number(s) but the quantity is ${raw.quantity}`);
       }
+      // ---- abnormal quantity guard (a barcode typed as the quantity ruined stock figures) ----
+      const rcvBase = uk ? uk.base(raw.quantity) : Number(raw.quantity);
+      const rcvDigits = String(raw.quantity).replace(/\D/g, '');
+      const rcvCodes = [selected.product.barcode, selected.variant && selected.variant.barcode, selected.product.sku].filter(Boolean).map((v) => String(v).replace(/\D/g, ''));
+      if (rcvDigits.length >= 6 && rcvCodes.includes(rcvDigits)) return window.UI.toast.error('That number is the barcode / SKU of this product, not a quantity. Type how many units were received.');
+      if (rcvBase >= HARD_QTY) return window.UI.toast.error(`A quantity of ${rcvBase.toLocaleString()} is not possible. It looks like a barcode. Type the real quantity.`);
+      let rcvBigTag = '';
+      if (rcvBase > BIG_QTY) {
+        const okBig = await window.UI.confirmDialog({ title: 'Abnormal quantity', message: `You are receiving ${rcvBase.toLocaleString()} units of ${selected.product.name}. That is more than ${BIG_QTY.toLocaleString()}. A barcode typed as the quantity gives numbers like this. Is ${rcvBase.toLocaleString()} really correct?`, confirmText: 'Yes, it is correct', danger: true });
+        if (!okBig) return;
+        rcvBigTag = ' [HIGH-QTY CONFIRMED]';
+      }
+      const rcvReason = (`${[raw.reason, raw.batchNumber ? `Batch: ${raw.batchNumber}` : ''].filter(Boolean).join(' · ')}${rcvBigTag}`).trim() || undefined;
       const btn = document.getElementById('receive-save-btn');
       window.UI.setButtonLoading(btn, true, 'Saving…');
       try {
@@ -1115,7 +1369,7 @@
           costPrice: raw.costPrice || undefined,
           batchNumber: raw.batchNumber || undefined,
           expiryDate: raw.expiryDate || undefined,
-          reason: raw.reason || undefined,
+          reason: rcvReason,
           location: wh() ? (raw.location || 'RETAIL') : undefined,
           serials: selected.product.trackSerialNumber ? serials : undefined,
         }, () => {
@@ -1126,7 +1380,7 @@
             productId: selected.product._id,
             quantity: uk ? uk.base(raw.quantity) : Number(raw.quantity),
             costPriceCents: raw.costPrice ? Math.round((Number(raw.costPrice) / (f || 1)) * 100) : undefined,
-            batchNumber: raw.batchNumber || undefined, expiryDate: raw.expiryDate || undefined, reason: raw.reason || undefined,
+            batchNumber: raw.batchNumber || undefined, expiryDate: raw.expiryDate || undefined, reason: rcvReason,
           } });
         });
         window.UI.toast.success(ioActive() ? 'Saved on this till. It uploads when the internet is back.' : wh() && raw.location === 'WAREHOUSE' ? 'Stock received into the warehouse' : (uk && uk.factor() !== 1 ? `Stock received: ${uk.base(raw.quantity)} ${selected.product.unit || ''}` : 'Stock received'));
@@ -1366,22 +1620,25 @@
         const message = adjMode === 'count'
           ? `${name}: you counted ${r.newStock}, the system had ${current.quantity}. ${r.qty} ${up ? 'extra will be added' : 'missing will be removed'} so the stock becomes ${r.newStock}.${r.warn ? ` ${r.warn}` : ''}`
           : `${name}: ${up ? 'add' : 'remove'} ${r.qty}. Stock changes from ${current.quantity} to ${r.newStock}.${r.warn ? ` ${r.warn}` : ''}`;
-        const ok = await window.UI.confirmDialog({ title: 'Confirm stock change', message, confirmText: 'Yes, save', danger: !up });
+        const adjBig = up && (Number(r.qty) > BIG_QTY || (Number(r.newStock) > BIG_QTY && Number(current.quantity) <= BIG_QTY));
+        if (up && (Number(r.qty) >= HARD_QTY || Number(r.newStock) >= HARD_QTY)) { window.UI.toast.error(`A stock of ${Number(r.newStock).toLocaleString()} is not possible. It looks like a barcode. Type the real quantity.`); qtyEl.focus(); return; }
+        const ok = await window.UI.confirmDialog({ title: adjBig ? 'Abnormal quantity: check before saving' : 'Confirm stock change', message: adjBig ? `WARNING: this makes the stock more than ${BIG_QTY.toLocaleString()}. A barcode typed as the quantity gives numbers like this. ${message}` : message, confirmText: adjBig ? 'Yes, it is correct' : 'Yes, save', danger: !up || adjBig });
         if (!ok) return;
 
         const values = window.UI.serializeForm(form);
+        const adjReason = `${values.reason || reasonEl.value.trim()}${adjBig ? ' [HIGH-QTY CONFIRMED]' : ''}`;
         await postOrQueue('/inventory/adjust', {
           branchId, productId: selected.product._id, variantId: selected.variant?._id,
           type: r.type,
           // counted stock is sent as the exact difference in the base unit; add/remove keeps the unit the user chose
           quantity: adjMode === 'count' ? r.qty : (uk ? uk.entered() : r.qty),
           unitId: adjMode === 'count' ? undefined : (uk ? uk.unitId() : undefined),
-          reason: values.reason || reasonEl.value.trim(),
+          reason: adjReason,
           location: wh() ? (values.location || 'RETAIL') : undefined,
         }, () => {
           if (selected.variant) throw new Error('Variants can only be adjusted when the till is online.');
           if (pool() === 'WAREHOUSE') throw new Error('Warehouse stock can only be adjusted when the till is online.');
-          return IO().adjust({ product: selected.product, payload: { productId: selected.product._id, quantity: r.qty, adjustType: r.type, reason: values.reason || reasonEl.value.trim() } });
+          return IO().adjust({ product: selected.product, payload: { productId: selected.product._id, quantity: r.qty, adjustType: r.type, reason: adjReason } });
         });
         if (ioActive()) window.UI.toast.info('Saved on this till. It uploads when the internet is back.');
         window.UI.toast.success(adjMode === 'count' ? `Stock corrected: ${current.quantity} → ${r.newStock} (${up ? '+' : '−'}${r.qty})` : `Stock adjusted: ${current.quantity} → ${r.newStock}`);

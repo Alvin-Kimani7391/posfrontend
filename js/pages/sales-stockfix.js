@@ -103,6 +103,131 @@
     return { receive: can('inventory.receive'), adjust: can('inventory.adjust') };
   }
 
+  /* ------------------------------------------------------------------ *
+   * SAFETY GUARDS (shared by the Sales screen)
+   *  1. watchScans : a barcode scanner types like a very fast keyboard. While a stock / price window is open the scanner must
+   *                  never fill its boxes (it used to put the next product's barcode in as the stock quantity). A burst of fast
+   *                  keystrokes is thrown away, the box goes back to what it held, and the cashier is told.
+   *  2. confirmBig : any stock quantity above BIG_QTY (10,000) must be re-typed to be accepted; BIG_QTY and above HARD_QTY is refused.
+   * ------------------------------------------------------------------ */
+  const BIG_QTY = 10000;       // above this a quantity is "abnormal" and has to be confirmed
+  const HARD_QTY = 1000000;    // this much (or more) at a till is never real: it is a barcode / typing slip
+  const SCAN_GAP_MS = 35;      // keys closer together than this are a scanner, not a person
+  const SCAN_MIN_CHARS = 4;    // this many fast keys in a row = a scan
+  const SCAN_LOCK_MS = 200;    // the rest of the burst (and its Enter) is swallowed for this long
+
+  function watchScans(root, opts) {
+    opts = opts || {};
+    const include = opts.include || (() => true);
+    let last = 0, run = 0, lockUntil = 0, lastToast = 0;
+    const subject = (t) => !!t && ((root.contains(t) && include(t)) || (!!opts.includeBody && (t === document.body || t === document.documentElement)));
+    const tell = () => {
+      const n = Date.now();
+      if (n - lastToast < 1500) return; lastToast = n;
+      try { window.UI.toast.error(opts.message || 'Scanner input ignored. Finish or close this window first, then scan the next product.'); } catch { /* ignore */ }
+      if (typeof opts.onScan === 'function') { try { opts.onScan(); } catch { /* ignore */ } }
+    };
+    let remove = null;
+    const onKey = (e) => {
+      if (!root.isConnected) { if (remove) remove(); return; } // its window is gone: stop listening
+      const t = e.target;
+      if (!subject(t) || e.ctrlKey || e.metaKey || e.altKey) return;
+      const key = String(e.key || '');
+      const now = performance.now();
+      if (now < lockUntil) { // still inside a scan: nothing of it may reach the boxes or press a button
+        if (key.length === 1 || key === 'Enter' || key === 'Tab') { e.preventDefault(); e.stopPropagation(); }
+        lockUntil = now + SCAN_LOCK_MS; last = now; return;
+      }
+      if (key.length !== 1) return;
+      const gap = now - last; last = now;
+      if (gap > SCAN_GAP_MS) { run = 1; if (t.tagName === 'INPUT') t._sfBase = t.value; return; } // a person typing: remember what the box held
+      run += 1;
+      if (run >= SCAN_MIN_CHARS) {
+        run = 0; lockUntil = now + SCAN_LOCK_MS;
+        e.preventDefault(); e.stopPropagation();
+        if (t.tagName === 'INPUT' && typeof t._sfBase === 'string' && t.value !== t._sfBase) { t.value = t._sfBase; t.dispatchEvent(new Event('input', { bubbles: true })); }
+        tell();
+      }
+    };
+    // Soft keyboards / wedge scanners that do not send real key events: a number box that suddenly gains 6+ characters is not typing.
+    const onInput = (e) => {
+      const t = e.target;
+      if (!subject(t) || t.tagName !== 'INPUT' || t.type !== 'number') return;
+      const prev = typeof t._sfPrev === 'string' ? t._sfPrev : '';
+      if (e.isTrusted && t.value.length - prev.length >= 6) { t.value = prev; t.dispatchEvent(new Event('input', { bubbles: true })); tell(); e.stopImmediatePropagation(); return; }
+      t._sfPrev = t.value;
+    };
+    document.addEventListener('keydown', onKey, true);
+    document.addEventListener('input', onInput, true);
+    remove = () => { document.removeEventListener('keydown', onKey, true); document.removeEventListener('input', onInput, true); };
+    return remove;
+  }
+
+  /** Does the typed quantity look like a product code (barcode / SKU of this product)? */
+  function isCodeQty(raw, product, variant) {
+    const digits = String(raw == null ? '' : raw).replace(/\D/g, '');
+    if (digits.length < 6) return false;
+    return [product && product.barcode, variant && variant.barcode, product && product.sku, variant && variant.sku]
+      .filter(Boolean).map((v) => String(v).replace(/\D/g, '')).some((v) => v && v === digits);
+  }
+
+  /** "That is a lot of stock": the cashier must type the quantity again. Resolves true only on an exact re-type. */
+  function confirmBig({ quantity, name, unit, title }) {
+    return new Promise((resolve) => {
+      injectStyle();
+      const q = r3(quantity);
+      const ov = document.createElement('div');
+      ov.className = 'sf-ov'; ov.style.zIndex = '2700';
+      ov.innerHTML = `
+        <div class="sf-card" role="alertdialog" aria-modal="true" style="max-width:460px">
+          <div class="sf-head"><div class="sf-ico"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i></div>
+            <div class="sf-ttl"><h3>${esc(title || 'Abnormal stock quantity')}</h3><p>${esc(name || '')}</p></div></div>
+          <div class="sf-body">
+            <div class="sf-after bad" style="display:block"><b style="display:block;font-size:24px">${num(q)}${unit ? ' ' + esc(unit) : ''}</b>
+              <span>is more than ${num(BIG_QTY)}. This is very likely a mistake (for example a barcode typed or scanned as the quantity).</span></div>
+            <div class="sf-f"><label for="sf-big-in">To really save it, type <b>${num(q)}</b> again</label>
+              <input id="sf-big-in" class="sf-in big" type="number" step="any" inputmode="decimal" autocomplete="off"></div>
+          </div>
+          <div class="sf-foot"><button type="button" class="sf-btn no" data-no>No, go back and correct it</button>
+            <button type="button" class="sf-btn go" data-yes disabled>Yes, save ${num(q)}</button></div>
+        </div>`;
+      document.body.appendChild(ov);
+      const inp = ov.querySelector('#sf-big-in'); const yes = ov.querySelector('[data-yes]');
+      const stop = watchScans(ov, { message: 'Scanner input ignored. Type the quantity with the keyboard.' });
+      const done = (v) => { stop(); document.removeEventListener('keydown', onKey, true); ov.remove(); resolve(v); };
+      const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(false); } };
+      document.addEventListener('keydown', onKey, true);
+      inp.addEventListener('input', () => { yes.disabled = !(Math.abs(Number(inp.value) - q) < 1e-9 && inp.value !== ''); });
+      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); if (!yes.disabled) done(true); } });
+      yes.addEventListener('click', () => { if (!yes.disabled) done(true); });
+      ov.querySelector('[data-no]').addEventListener('click', () => done(false));
+      setTimeout(() => inp.focus(), 40);
+    });
+  }
+
+  /** The newest batch number of a product: from its batch records, else from the newest stock-in note ("Batch: X"). null = could not look it up, '' = none yet. */
+  async function latestBatchOf(product, variant, branchId) {
+    const pid = product && product._id; if (!pid) return null;
+    let reached = false;
+    try {
+      const { data } = await window.Api.get('/batches', { branchId, productId: pid, limit: 100 }, { fresh: true });
+      reached = true;
+      const items = (data.items || []).filter((b) => !variant || !b.variantId || String(b.variantId) === String(variant._id));
+      items.sort((a, b) => new Date(b.receivedAt || b.createdAt) - new Date(a.receivedAt || a.createdAt));
+      if (items.length && items[0].batchNumber) return String(items[0].batchNumber);
+    } catch { /* no permission / offline: try the movement notes */ }
+    try {
+      const { data } = await window.Api.get('/inventory/movements', { branchId, productId: pid, limit: 50 }, { fresh: true });
+      reached = true;
+      for (const m of data.items || []) {
+        if (!(Number(m.quantity) > 0)) continue;
+        const r = /Batch:?\s+([^·\[\]]+?)\s*(?:·|\[|$)/i.exec(String(m.reason || ''));
+        if (r && r[1].trim()) return r[1].trim();
+      }
+    } catch { /* ignore */ }
+    return reached ? '' : null;
+  }
+
   const open = ({ product, needed, available, offline, manual, variant }) => new Promise((resolve) => {
     injectStyle();
     const ab = abilities(offline);
@@ -149,10 +274,12 @@
         </div>
       </div>`;
     document.body.appendChild(ov);
+    // A scanner must NEVER fill this window (it used to type the next product's barcode in as the stock quantity).
+    const stopScan = watchScans(ov, { include: (el) => el.id !== 'sf-batch', includeBody: true, message: 'Scanner input ignored. Finish or cancel this stock window first, then scan the next product.' });
     const $ = (s) => ov.querySelector(s);
     const main = $('#sf-main'); const goBtn = $('[data-go]');
 
-    const finish = (res) => { document.removeEventListener('keydown', onKey, true); ov.remove(); resolve(res); };
+    const finish = (res) => { stopScan(); document.removeEventListener('keydown', onKey, true); ov.remove(); resolve(res); };
     const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); if (!busy) finish({ action: 'cancel' }); } };
     document.addEventListener('keydown', onKey, true);
     ov.addEventListener('mousedown', (e) => { if (e.target === ov && !busy) finish({ action: 'cancel' }); });
@@ -169,7 +296,7 @@
         <div class="sf-f"><label for="sf-cost">Cost price <i>per ${esc(unit || 'unit')}, optional</i></label><div class="sf-pre"><span>${esc((window.UI && window.UI.currencySymbol && window.UI.currencySymbol()) || 'KES')}</span><input id="sf-cost" class="sf-in" type="number" min="0" step="0.01" inputmode="decimal" autocomplete="off"></div></div>
       </div>
       <div class="sf-row">
-        <div class="sf-f"><label for="sf-batch">Batch number ${trackBatch && businessBatch ? '<em>*</em>' : '<i>(optional)</i>'}</label><input id="sf-batch" class="sf-in" maxlength="60" autocomplete="off" placeholder="e.g. LOT-2411"></div>
+        <div class="sf-f"><label for="sf-batch">Batch number ${trackBatch && businessBatch ? '<em>*</em>' : '<i>(optional)</i>'}</label><div id="sf-lastbatch" style="color:#2563eb;font-size:12.5px;font-weight:700;margin:0 0 4px"></div><input id="sf-batch" class="sf-in" maxlength="60" autocomplete="off" placeholder="e.g. LOT-2411"></div>
         <div class="sf-f"><label for="sf-exp">Expiry date ${trackExp ? '<em>*</em>' : '<i>(optional)</i>'}</label><input id="sf-exp" class="sf-in" type="date"></div>
       </div>
       ${trackExp ? '<p class="sf-note">This product tracks expiry. Leave the batch number empty to use one based on the expiry date.</p>' : ''}
@@ -230,11 +357,25 @@
       } catch { uk = null; }
     }
 
+    let lastBatchP = null;
+    function fillLastBatch() { // blue "Latest batch" line above the batch box
+      const el = $('#sf-lastbatch'); if (!el) return;
+      if (offline) { el.style.display = 'none'; return; }
+      if (!lastBatchP) lastBatchP = latestBatchOf(product, variant, window.AppShell && window.AppShell.getActiveBranchId && window.AppShell.getActiveBranchId());
+      el.textContent = 'Latest batch: checking…';
+      lastBatchP.then((v) => {
+        if (!el.isConnected) return;
+        if (v === null) el.style.display = 'none';
+        else el.textContent = v ? `Latest batch: ${v}` : 'Latest batch: none recorded yet';
+      });
+    }
+
     function paint() {
       if (serial || tab === 'none') { main.innerHTML = serial ? serialHtml() : lockedHtml(); goBtn.style.display = 'none'; return; }
       main.innerHTML = tabsHtml() + (tab === 'receive' ? receiveHtml() : adjustHtml());
       attachUnits();
       label(); refreshAfter();
+      fillLastBatch();
       main.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => { if (b.disabled || tab === b.dataset.tab) return; tab = b.dataset.tab; paint(); }));
       main.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => { mode = b.dataset.mode; paint(); }));
       main.querySelectorAll('[data-reason]').forEach((b) => b.addEventListener('click', () => { const r = $('#sf-reason'); r.value = b.dataset.reason; r.classList.remove('bad'); }));
@@ -259,27 +400,46 @@
       const qEl = qtyEl(); const d = delta();
       if (Number.isNaN(d)) return bad(qEl, 'Enter the quantity');
       const branchId = window.AppShell && window.AppShell.getActiveBranchId && window.AppShell.getActiveBranchId();
+      // ---- abnormal quantity checks (barcode typed as stock, slips like 5000000) ----
+      const typedRaw = qEl.value;
+      const afterQty = r3(avail + d);
+      const label0 = variant ? `${product.name} (${Object.values(variant.attributes || {}).join(', ')})` : product.name;
+      if (tab !== 'adjust' || mode !== 'remove') {
+        if (isCodeQty(typedRaw, product, variant)) return bad(qEl, 'That number is this product\'s barcode / SKU, not a quantity. Type how many units there are.');
+        if (Math.max(Math.abs(d), Math.abs(Number(typedRaw) || 0)) >= HARD_QTY || afterQty >= HARD_QTY) return bad(qEl, `A quantity of ${num(Math.max(Math.abs(d), afterQty))} is not possible. It looks like a barcode. Type the real quantity.`);
+      }
+      let bigConfirmed = false;
+      if (d > 0 && (d > BIG_QTY || (afterQty > BIG_QTY && avail <= BIG_QTY))) {
+        busy = true; goBtn.disabled = true;
+        const okBig = await confirmBig({ quantity: d > BIG_QTY ? d : afterQty, name: label0, unit });
+        busy = false; goBtn.disabled = false;
+        if (!okBig) { qEl.focus(); qEl.select(); return; }
+        bigConfirmed = true;
+      }
+      const bigTag = bigConfirmed ? ' [HIGH-QTY CONFIRMED]' : '';
       busy = true; goBtn.disabled = true; goBtn.querySelector('span').textContent = 'Saving…';
       try {
         let action;
         if (tab === 'receive') {
           if (!(d > 0)) { busy = false; goBtn.disabled = false; label(); return bad(qEl, 'Quantity received must be more than zero'); }
           if (uk && !uk.validBase(d)) { busy = false; goBtn.disabled = false; label(); return bad(qEl, 'That makes a part of a single unit. Enter a whole number.'); }
-          const exp = $('#sf-exp').value; const batch = $('#sf-batch').value.trim(); const cost = Number($('#sf-cost').value); const reason = $('#sf-reason').value.trim();
+          const exp = $('#sf-exp').value; const batch = $('#sf-batch').value.trim(); const cost = Number($('#sf-cost').value); const reasonTyped = $('#sf-reason').value.trim();
+          // the batch is written into the movement note too, so Inventory > Movements can always show quantity + batch
+          const reason = (`${reasonTyped || 'Received at till'}${batch ? ` · Batch: ${batch}` : ''}${bigTag}`).slice(0, 400);
           if (trackExp && !exp) { busy = false; goBtn.disabled = false; label(); return bad($('#sf-exp'), 'Enter the expiry date for this stock'); }
           if (trackBatch && businessBatch && !batch && !exp) { busy = false; goBtn.disabled = false; label(); return bad($('#sf-batch'), 'Enter the batch number'); }
           if (offline) {
             await window.Offline.stock.receive({ productId: product._id, variantId: variant ? variant._id : undefined, quantity: d, costPriceCents: cost > 0 ? Math.round((cost / ((uk && uk.factor()) || 1)) * 100) : undefined, batchNumber: batch || undefined, expiryDate: exp || undefined, reason: reason || undefined });
           } else {
-            await window.Api.post('/inventory/receive', { branchId, productId: product._id, variantId: variant ? variant._id : undefined, quantity: uk && uk.unitId() ? uk.entered() : d, unitId: uk ? uk.unitId() : undefined, updateCost: uk && cost > 0 ? uk.updateCost() : undefined, costPrice: cost > 0 ? cost : undefined, batchNumber: batch || undefined, expiryDate: exp || undefined, reason: reason || 'Received at till' });
+            await window.Api.post('/inventory/receive', { branchId, productId: product._id, variantId: variant ? variant._id : undefined, quantity: uk && uk.unitId() ? uk.entered() : d, unitId: uk ? uk.unitId() : undefined, updateCost: uk && cost > 0 ? uk.updateCost() : undefined, costPrice: cost > 0 ? cost : undefined, batchNumber: batch || undefined, expiryDate: exp || undefined, reason });
           }
           action = 'received';
         } else {
-          const reasonEl = $('#sf-reason'); const reason = reasonEl.value.trim();
+          const reasonEl = $('#sf-reason'); const reasonRaw = reasonEl.value.trim(); const reason = `${reasonRaw}${bigTag}`;
           if (d === 0) { busy = false; goBtn.disabled = false; label(); return bad(qEl, 'That is the same as the current stock. Enter a different count.'); }
           if (uk && !uk.validBase(Math.abs(d))) { busy = false; goBtn.disabled = false; label(); return bad(qEl, 'That makes a part of a single unit. Enter a whole number.'); }
           if (avail + d < 0) { busy = false; goBtn.disabled = false; label(); return bad(qEl, 'You cannot remove more than the stock on hand'); }
-          if (!reason) { busy = false; goBtn.disabled = false; label(); return bad(reasonEl, 'Give a reason for the adjustment'); }
+          if (!reasonRaw) { busy = false; goBtn.disabled = false; label(); return bad(reasonEl, 'Give a reason for the adjustment'); }
           const adjustType = d > 0 ? 'ADJUSTMENT_IN' : (mode === 'remove' ? removeType : 'ADJUSTMENT_OUT');
           if (offline) await window.Offline.stock.adjust({ productId: product._id, variantId: variant ? variant._id : undefined, quantity: Math.abs(d), adjustType, reason });
           else await window.Api.post('/inventory/adjust', { branchId, productId: product._id, variantId: variant ? variant._id : undefined, type: adjustType, quantity: Math.abs(d), reason });
@@ -298,5 +458,89 @@
     paint();
   });
 
-  window.StockFix = { open };
+  /**
+   * PRICE FIX: shown by the Sales screen when a product's COST price is higher than its SELLING price.
+   * The cashier (with permission) corrects both prices right here; the product is saved at once (queued when offline).
+   *   priceFix({ product, variant, name, price, cost, editable }) -> Promise<{ action: 'saved'|'keep'|'remove'|'editor', sellingPrice?, costPrice? }>
+   *   editable:false (a variant or a pack line) -> the dialog offers the full product editor instead of two boxes.
+   */
+  function priceFix({ product, variant, name, price, cost, editable }) {
+    return new Promise((resolve) => {
+      injectStyle();
+      let can = true;
+      try { can = !!window.Permissions.can(window.AppShell.getUser(), 'products.update'); } catch { can = true; }
+      const money = (n) => { try { return window.UI.formatMoney(Number(n) || 0); } catch { return String(r3(n)); } };
+      const sym = (window.UI && window.UI.currencySymbol && window.UI.currencySymbol()) || 'KES';
+      const boxes = editable && can;
+      const ov = document.createElement('div');
+      ov.className = 'sf-ov'; ov.style.zIndex = '2650';
+      ov.innerHTML = `
+        <div class="sf-card" role="alertdialog" aria-modal="true" style="max-width:500px">
+          <div class="sf-head"><div class="sf-ico"><i class="fa-solid fa-tags" aria-hidden="true"></i></div>
+            <div class="sf-ttl"><h3>Cost price is higher than the selling price</h3><p>${esc(name || product.name)}: selling at this price makes a loss.</p></div>
+            <button type="button" class="sf-x" data-keep aria-label="Close">&times;</button></div>
+          <div class="sf-body">
+            <div class="sf-stats">
+              <div class="sf-stat bad"><small>Cost price</small><b id="pf-s-cost">${esc(money(cost))}</b></div>
+              <div class="sf-stat"><small>Selling price</small><b id="pf-s-price">${esc(money(price))}</b></div>
+              <div class="sf-stat bad"><small>Loss per unit</small><b id="pf-s-loss">${esc(money(Math.max(0, cost - price)))}</b></div>
+            </div>
+            ${boxes ? `<div class="sf-row">
+              <div class="sf-f"><label for="pf-price">Selling price <i>(${esc(sym)})</i><em>*</em></label><input id="pf-price" class="sf-in big" type="number" min="0" step="0.01" inputmode="decimal" value="${esc(r3(price))}" autocomplete="off"></div>
+              <div class="sf-f"><label for="pf-cost">Cost price <i>(${esc(sym)})</i></label><input id="pf-cost" class="sf-in big" type="number" min="0" step="0.01" inputmode="decimal" value="${esc(r3(cost))}" autocomplete="off"></div>
+            </div>
+            <div class="sf-after bad" id="pf-after"></div>`
+            : (editable ? '<div class="sf-lock" style="background:#fffbeb;border-color:#fde68a;color:#92400e">You do not have permission to change product prices. Ask a manager to correct the cost / selling price, or remove the item from the cart.</div>'
+              : '<div class="sf-lock" style="background:#fffbeb;border-color:#fde68a;color:#92400e">This line is a variant or a pack, so its prices are changed in the product editor.</div>')}
+          </div>
+          <div class="sf-foot">
+            <button type="button" class="sf-btn no" data-remove><i class="fa-solid fa-trash-can" aria-hidden="true"></i><span>Remove from cart</span></button>
+            <button type="button" class="sf-btn" data-keep style="background:var(--color-surface,#fff);border-color:var(--color-border,#d1d5db);color:inherit"><span>Sell anyway</span></button>
+            ${boxes ? '<button type="button" class="sf-btn go" data-save><i class="fa-solid fa-check" aria-hidden="true"></i><span>Save prices</span></button>'
+              : (editable ? '' : '<button type="button" class="sf-btn go" data-editor><i class="fa-solid fa-pen-to-square" aria-hidden="true"></i><span>Edit product</span></button>')}
+          </div>
+        </div>`;
+      document.body.appendChild(ov);
+      const stop = watchScans(ov, { include: () => true, includeBody: true, message: 'Scanner input ignored. Fix or close this price window first, then scan the next product.' });
+      let busy = false;
+      const done = (v) => { stop(); document.removeEventListener('keydown', onKey, true); ov.remove(); resolve(v); };
+      const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); if (!busy) done({ action: 'keep' }); } };
+      document.addEventListener('keydown', onKey, true);
+      const $ = (q) => ov.querySelector(q);
+      ov.querySelectorAll('[data-keep]').forEach((b) => b.addEventListener('click', () => { if (!busy) done({ action: 'keep' }); }));
+      $('[data-remove]').addEventListener('click', () => { if (!busy) done({ action: 'remove' }); });
+      const ed = $('[data-editor]'); if (ed) ed.addEventListener('click', () => { if (!busy) done({ action: 'editor' }); });
+      if (!boxes) return;
+      const pEl = $('#pf-price'); const cEl = $('#pf-cost'); const after = $('#pf-after'); const save = $('[data-save]');
+      const refresh = () => {
+        const sp = Number(pEl.value); const cp = Number(cEl.value);
+        if (pEl.value === '' || !(sp >= 0)) { after.className = 'sf-after warn'; after.innerHTML = '<span>Enter the selling price</span><b>-</b>'; return; }
+        const diff = r3(sp - (cp || 0));
+        if (diff < 0) { after.className = 'sf-after bad'; after.innerHTML = `<span>Still below cost: loss per unit</span><b>${esc(money(-diff))}</b>`; }
+        else { after.className = 'sf-after'; after.innerHTML = `<span>Profit per unit</span><b>${esc(money(diff))}</b>`; }
+      };
+      pEl.addEventListener('input', refresh); cEl.addEventListener('input', refresh); refresh();
+      const run = async () => {
+        if (busy) return;
+        const sp = Number(pEl.value); const cp = Number(cEl.value) || 0;
+        if (pEl.value === '' || !(sp >= 0)) { pEl.classList.add('bad'); pEl.focus(); window.UI.toast.error('Enter the selling price'); return; }
+        if (cp > sp + 1e-9) { pEl.classList.add('bad'); pEl.focus(); window.UI.toast.error('The cost is still higher than the selling price. Raise the selling price, lower the cost, or choose Sell anyway.'); return; }
+        if (Math.max(sp, cp) >= HARD_QTY * 10) { pEl.classList.add('bad'); window.UI.toast.error('That price looks like a barcode. Type the real price.'); return; }
+        busy = true; save.disabled = true; save.querySelector('span').textContent = 'Saving…';
+        try {
+          await window.Api.put(`/products/${product._id}`, { costPrice: cp, sellingPrice: sp });
+          window.UI.toast.success('Prices updated');
+          done({ action: 'saved', sellingPrice: sp, costPrice: cp });
+        } catch (err) {
+          busy = false; save.disabled = false; save.querySelector('span').textContent = 'Save prices';
+          window.UI.toast.error(err && err.message ? err.message : 'Could not save the prices');
+        }
+      };
+      save.addEventListener('click', run);
+      ov.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); run(); } });
+      setTimeout(() => { pEl.focus(); pEl.select(); }, 40);
+    });
+  }
+
+  window.StockFix = { open, priceFix, confirmBig, watchScans, isCodeQty, BIG_QTY, HARD_QTY };
 })(window);

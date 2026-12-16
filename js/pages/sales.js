@@ -2180,6 +2180,8 @@
     const qaExpiryBox = modal.querySelector('input[name="trackExpiry"]');
     const qaBatchBox = modal.querySelector('input[name="trackBatch"]');
     const qaQtyEl = modal.querySelector('#qa-qty');
+    // A scanner must never fill the opening-stock box (a barcode typed as stock ruined the stock figures). The barcode box still accepts scans.
+    if (qaQtyEl && window.StockFix && window.StockFix.watchScans) window.StockFix.watchScans(modal, { include: (el) => el === qaQtyEl, message: 'Scanner input ignored in the stock box. Type the quantity with the keyboard.' });
     const qaBatchFields = modal.querySelector('#qa-batch-fields');
     const syncQaTracking = () => {
       if (qaExpiryBox && qaBatchBox) {
@@ -2211,6 +2213,8 @@
     // A barcode is made ahead of time (while the cashier types) so saving never waits for it.
     const qaWait = (p, ms, fallback) => Promise.race([p, new Promise((r) => setTimeout(() => r(fallback), ms))]);
     const qaPreBarcode = opts.barcode ? null : window.BarcodeGuard.generate().catch(() => null);
+    let qaCostWarned = false; // the first Add with cost > price only warns; the second one keeps it
+    ['#qa-price', '#qa-cost', '#qc-uprice'].forEach((q) => { const el = modal.querySelector(q); if (el) el.addEventListener('input', () => { qaCostWarned = false; }); });
     const qaSaveBtn = modal.querySelector('#qa-save');
     // The loader starts the instant the button is clicked (before any check or network call) and is always reset.
     qaSaveBtn.addEventListener('click', async () => {
@@ -2257,6 +2261,23 @@
       if (raw.categoryId) payload.categoryId = raw.categoryId;
       if ((payload.trackBatch || payload.trackExpiry) && qaQty <= 0 && (qaBatchNo || qaExpiry)) { window.UI.toast.error('Enter the opening stock quantity so the batch / expiry can be saved with it'); if (qaQtyEl) qaQtyEl.focus(); return; }
       if (payload.trackExpiry && qaQty > 0 && !qaExpiry) { window.UI.toast.error('Enter the expiry date for this stock'); modal.querySelector('#qa-expiry').focus(); return; }
+      // ---- safety checks: abnormal opening stock, and cost higher than the selling price ----
+      let qaBigTag = '';
+      if (stockQty > 0 && window.StockFix) {
+        const SF = window.StockFix;
+        if (SF.isCodeQty(qaQtyEl.value, { barcode: payload.barcode, sku: payload.sku }) || stockQty >= SF.HARD_QTY) { window.UI.toast.error(`An opening stock of ${stockQty.toLocaleString()} is not possible. It looks like a barcode. Type the real quantity.`); qaQtyEl.focus(); return; }
+        if (stockQty > SF.BIG_QTY) {
+          const okBig = await SF.confirmBig({ quantity: stockQty, name: payload.name, unit: convRes.off ? '' : convRes.unit });
+          if (!okBig) { qaQtyEl.focus(); return; }
+          qaBigTag = ' [HIGH-QTY CONFIRMED]';
+        }
+      }
+      if (payload.costPrice > price + 0.005 && !qaCostWarned) {
+        qaCostWarned = true;
+        window.UI.toast.error(`The cost price (${payload.costPrice}) is higher than the selling price (${price}). Correct them, or press Add again to keep it.`);
+        const pe = modal.querySelector('#qa-price') || modal.querySelector('#qa-cost'); if (pe) { pe.focus(); pe.select && pe.select(); }
+        return;
+      }
       let barcodeWasGenerated = false;
       if (!payload.barcode) {
         const g = await qaWait(qaPreBarcode || window.BarcodeGuard.generate().catch(() => null), 1500, null); // a barcode is optional: never block on it
@@ -2282,7 +2303,7 @@
         if (product && product._id && stockQty > 0) {
           const packNote = asPacks ? ` (${qaQty} ${qcPackPl(qaConv.packName() || 'pack', qaQty)})` : '';
           try {
-            await window.Api.post('/inventory/receive', { branchId: window.AppShell.getActiveBranchId(), productId: product._id, quantity: stockQty, costPrice: payload.costPrice || undefined, batchNumber: qaBatchNo || undefined, expiryDate: qaExpiry || undefined, reason: 'Initial stock' + packNote });
+            await window.Api.post('/inventory/receive', { branchId: window.AppShell.getActiveBranchId(), productId: product._id, quantity: stockQty, costPrice: payload.costPrice || undefined, batchNumber: qaBatchNo || undefined, expiryDate: qaExpiry || undefined, reason: ('Initial stock' + packNote + (qaBatchNo ? ` · Batch: ${qaBatchNo}` : '') + qaBigTag) });
           } catch (e) { window.UI.toast.error(`Product added, but the stock was not received (${e.message}). Use Inventory > Receive stock.`); }
         }
         if (product && product._id && !wsOn) {
@@ -2506,6 +2527,71 @@
     } catch { /* never block selling because the stock check could not run */ }
   }
 
+  /**
+   * COST vs SELLING PRICE guard. When the cost of the product on a cart line is HIGHER than the price it sells at (a loss on every
+   * unit: usually a wrong price or a cost typed as a barcode), the "Price check" window opens so the cashier can correct the
+   * cost / selling price at once (saved on the product, queued when offline), keep the sale as it is, or remove the item.
+   * Windows are shown one at a time. A pair (cost, price) the cashier chose to keep is not asked again.
+   */
+  const priceGuardSeen = new Set();
+  let priceGuardQueue = Promise.resolve();
+  function costVsPrice(item) {
+    if (!item || item.ws || !item.product || (item.overridePriceEnabled && item.overridePrice != null)) return null;
+    const lu = lineUnitOf(item);
+    const factor = lu ? (Number(lu.factor) || 1) : 1;
+    const src = item.variant || item.product;
+    let cost = Number(src && src.costPrice);
+    if (!(cost > 0) && item.variant) cost = Number(item.product.costPrice);
+    if (!(cost > 0)) return null; // no cost recorded: nothing to compare
+    const price = Number(priceInfoOf(item).unit);
+    if (!Number.isFinite(price)) return null;
+    const unitCost = round2(cost * factor);
+    if (unitCost <= price + 0.005) return null;
+    return { price: round2(price), cost: unitCost };
+  }
+  function checkCartPrice(key) {
+    priceGuardQueue = priceGuardQueue.then(async () => {
+      try {
+        if (!window.StockFix || typeof window.StockFix.priceFix !== 'function') return;
+        const item = state.cart.find((l) => keyOf(l) === key);
+        const cp = costVsPrice(item);
+        if (!cp) return;
+        const seen = `${key}|${cp.price}|${cp.cost}`;
+        if (priceGuardSeen.has(seen)) return;
+        priceGuardSeen.add(seen);
+        const name = item.variant ? `${item.product.name} (${Object.values(item.variant.attributes || {}).join(', ')})` : item.product.name;
+        const editable = !item.variant && !lineUnitOf(item);
+        const res = await window.StockFix.priceFix({ product: item.product, variant: item.variant, name, price: cp.price, cost: cp.cost, editable });
+        const pid = String(item.product._id);
+        if (res.action === 'remove') {
+          const i = state.cart.indexOf(item);
+          if (i >= 0) state.cart.splice(i, 1);
+          renderCart();
+          window.UI.toast.info(`${name} was removed from the cart`);
+        } else if (res.action === 'saved') {
+          const body = { costPrice: res.costPrice, sellingPrice: res.sellingPrice };
+          Object.assign(item.product, body);
+          try { window.SalesQE.refresh(pid, body); } catch { /* ignore */ }
+          const now = state.cart.find((l) => keyOf(l) === key);
+          if (now) { now.overridePriceEnabled = false; now.overridePrice = null; syncAutoDiscount(now); }
+          try { retailIndex.invalidate(); retailIndex.load(); } catch { /* ignore */ }
+          renderCart();
+        } else if (res.action === 'editor' && window.ProductEditor) {
+          await window.ProductEditor.edit(pid, {
+            product: item.product,
+            onDone: async () => {
+              let fresh = null;
+              if (!isOfflineNow()) { try { fresh = (await window.Api.get(`/products/${pid}`, undefined, { fresh: true })).data.product; } catch { /* use what we have */ } }
+              try { window.SalesQE.refresh(pid, fresh || null); } catch { /* ignore */ }
+            },
+          });
+        }
+        setTimeout(() => { if (!document.activeElement || document.activeElement === document.body) $('pos-search')?.focus(); }, 0);
+      } catch { /* never block selling because the price check could not run */ }
+    });
+    return priceGuardQueue;
+  }
+
   function addToCart(product, variant, qty, unitId) {
     if (drawerLocked()) { window.UI.toast.error('Close the cash drawer before starting the next sale'); return; }
     if (!state.cart.length) warmConnection(); // first item: the server connection is ready before the cashier reaches Complete
@@ -2527,7 +2613,8 @@
     }
     state.lastAdded = key;
     renderCart(key); // scrolls the new / updated row into view
-    checkCartStock(product, variant, key); // out of stock? tell the cashier now
+    // out of stock? tell the cashier now; then, once that window is closed, check cost vs selling price
+    checkCartStock(product, variant, key).then(() => checkCartPrice(key)).catch(() => {});
     // Batch / expiry tracked products: show which batch will be sold (earliest expiry first). Display only.
     if (window.BatchTill) window.BatchTill.ensure(state.cart).then(() => { if (state.view === 'new-sale') renderCart(); }).catch(() => {});
     // Pharmacy: learn whether this product is a medicine (class, recall status) and repaint the tags.
