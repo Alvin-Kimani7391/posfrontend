@@ -42,6 +42,7 @@
 
   function overlay(path, r) {
     if (r && r.data && X.offIds && Object.keys(X.offIds).length) { const d0 = r.data, arr = /^\/water\/(sales|production)$/.test(path) && (d0.items || d0.sales || d0.batches); if (Array.isArray(arr)) arr.forEach((s) => { const o = X.offIds[s.id]; if (o) { s.offline = true; s.offlineRef = o.ref; } }); const one = d0.sale || d0.batch; if (one && X.offIds[one.id]) { one.offline = true; one.offlineRef = X.offIds[one.id].ref; } }
+    if (r && r.data && path === '/water/sales') { const a0 = r.data.items || r.data.sales; if (Array.isArray(a0)) { const ids = new Set(a0.map((x) => x.id)); (X.arch || []).forEach((h) => { if (!ids.has(h.serverId) && !a0.some((x) => x.saleNo === h.serverNo && h.serverNo)) { const c = clone(h.sale); c.offline = true; c.pending = false; c.synced = true; c.id = h.serverId || c.id; if (h.serverNo) c.saleNo = h.serverNo; a0.push(c); } }); a0.sort((x, y) => new Date(y.soldAt) - new Date(x.soldAt)); } }
     if (!r || !r.data || !(X.out.length || Object.keys(X.L.batches).length)) return r; const L = X.L, d = r.data;
     if (path === '/water/tanks' || path === '/water/dashboard') {
       const arr = d.tanks || (d.dashboard && d.dashboard.tanks);
@@ -52,7 +53,7 @@
       if (d.purifiedAvailableLitres != null) d.purifiedAvailableLitres = Math.max(0, r3(d.purifiedAvailableLitres + pl));
       (d.products || []).forEach((p) => { const s = L.stock[p.id]; if (s) p.shopFloorUnits = Math.max(0, (p.shopFloorUnits || 0) + (s.SHOP_FLOOR || 0)); });
     }
-    if (path === '/water/sales') { const a = d.items || d.sales; if (Array.isArray(a) && L.sales.length) a.unshift.apply(a, clone(L.sales)); }
+    if (path === '/water/sales') { const a = d.items || d.sales; if (Array.isArray(a) && L.sales.length) { const have = new Set(a.map((x) => x.id)); a.unshift.apply(a, clone(L.sales.filter((x) => !have.has(x.id)))); } }
     if (path === '/water/production') { const a = d.items || d.batches; const loc = Object.values(L.batches).filter((b) => /^tmp_/.test(b.id)); if (Array.isArray(a) && loc.length) a.unshift.apply(a, clone(loc)); }
     const m = /^\/water\/production\/([a-f0-9]{24})$/.exec(path); if (m && d.batch && L.batches[m[1]]) Object.assign(d.batch, clone(L.batches[m[1]]));
     return r;
@@ -70,6 +71,7 @@
     const key = sig(path, query);
     if (!isOff()) { try { const r = await origGet(path, query, opts); if (r && r.success !== false) { kvSet('g:' + key, r); kvSet('p:' + path, r); } return overlay(path, r); } catch (e) { if (!net(e)) throw e; } }
     const c = (await kvGet('g:' + key)) || (await kvGet('p:' + path));
+    if (!c && path === '/water/sales') return overlay(path, { success: true, data: { items: [], sales: [] } });
     if (!c) throw new ApiError('This page was not opened on this device while online yet, so it has no saved copy. Connect once and open it.', { code: 'OFFLINE_NO_COPY' });
     return overlay(path, clone(c));
   };
@@ -159,13 +161,13 @@
       while (X.out.length) {
         const it = X.out[0], path = sub(it.path), body = sub(it.body);
         if (/tmp_/.test(path + JSON.stringify(body))) { X.out.shift(); X.bad.push({ ...it, error: 'It depends on an earlier step that was not accepted.' }); await persist(); continue; }
-        try { const r = await origPost(path, body, { idempotencyKey: it.key }); const rd = (r && r.data) || {}, real = rd.batch || rd.purchase; if (it.tmpId && real) X.idmap[it.tmpId] = real.id; if (it.kind === 'sale' && rd.sale) { X.offIds[rd.sale.id] = { ref: it.refNo }; done.push({ k: 'sale', ref: it.refNo, no: rd.sale.saleNo, total: rd.sale.total != null ? rd.sale.total : it.tot }); } else if (it.kind === 'bnew' && rd.batch) { X.offIds[rd.batch.id] = { ref: it.refNo }; done.push({ k: 'batch', ref: it.refNo, no: rd.batch.batchNo }); } else done.push({ k: 'other', label: it.label }); X.out.shift(); sent += 1; }
+        try { const r = await origPost(path, body, { idempotencyKey: it.key }); const rd = (r && r.data) || {}, real = rd.batch || rd.purchase; if (it.tmpId && real) X.idmap[it.tmpId] = real.id; if (it.kind === 'sale' && rd.sale) { X.offIds[rd.sale.id] = { ref: it.refNo }; const li = X.L.sales.findIndex((x) => x.saleNo === it.refNo); if (li >= 0) { const snap = X.L.sales.splice(li, 1)[0]; X.arch = (X.arch || []).filter((h) => h.ref !== it.refNo); X.arch.unshift({ ref: it.refNo, serverId: rd.sale.id, serverNo: rd.sale.saleNo, syncedAt: new Date().toISOString(), sale: snap }); X.arch = X.arch.slice(0, 200); } done.push({ k: 'sale', ref: it.refNo, no: rd.sale.saleNo, total: rd.sale.total != null ? rd.sale.total : it.tot }); } else if (it.kind === 'bnew' && rd.batch) { X.offIds[rd.batch.id] = { ref: it.refNo }; done.push({ k: 'batch', ref: it.refNo, no: rd.batch.batchNo }); } else done.push({ k: 'other', label: it.label }); X.out.shift(); sent += 1; }
         catch (e) { if (net(e) || [401, 408, 425, 429].includes(e && e.status) || (e && e.status >= 500)) break; /* temporary problem: keep it queued, try again later */ X.out.shift(); X.bad.push({ ...it, error: (e && e.message) || 'Rejected by the server' }); }
         await persist(); ui();
       }
       }
     } finally { syncing = false; }
-    if (!X.out.length) { X.L = fresh(); X.idmap = {}; await persist(); warm(); }
+    if (!X.out.length) { X.L = Object.assign(fresh(), { n: X.L.n }); X.idmap = {}; await persist(); warm(); }
     if (sent) summary(done); if (X.bad.length) toast(X.bad.length + ' record(s) need attention. Tap the status at the top.', 'warning');
     ui(); window.dispatchEvent(new CustomEvent('wtoffline:synced', { detail: { sent } }));
   }
@@ -264,7 +266,7 @@
     d.querySelectorAll('[data-x]').forEach((b) => b.onclick = async () => { if (!confirm('Discard this record? It will not be uploaded.')) return; X.bad.splice(+b.dataset.x, 1); await persist(); d.remove(); ui(); });
   }
 
-  window.addEventListener('offline', () => { ui(); toast('No internet. You can keep working: everything is saved on this device.', 'warning'); }); window.addEventListener('online', () => { ui(); if (window.Connectivity) window.Connectivity.check(); });
+  window.addEventListener('offline', () => { ui(); toast('No internet. You can keep working: everything is saved on this device.', 'warning'); }); window.addEventListener('online', () => { ui(); if (window.Connectivity) window.Connectivity.check(); setTimeout(sync, 800); }); try { if (window.Connectivity && window.Connectivity.onChange) window.Connectivity.onChange((on) => { if (on !== false) setTimeout(sync, 500); }); } catch (e) { /* ignore */ }
   window.WTOffline = { _summary: summary, status: () => ({ offline: isOff(), waiting: X.out.length, attention: X.bad.length, ready: isReady() }), panel, sync, warm, pending: () => X.out.slice() };
   ready.then(() => { setTimeout(() => { try { const k = 'wt.pinNag'; if (!isOff() && Storage.getAccessToken() && window.Offline && window.Offline.isReady() && !window.Offline.auth.hasPin() && !sessionStorage.getItem(k) && !document.querySelector('.hwp-ov')) { sessionStorage.setItem(k, '1'); window.WTOfflineLogin.pinSheet().then(ui); } } catch (e) { /* never block */ } }, 4000); ui(); setInterval(ui, 1500); setTimeout(() => { warm(); sync(); }, 2500); setInterval(() => { sync(); }, 30000); setInterval(warm, 10 * 60 * 1000); if (window.Connectivity) window.Connectivity.onChange((on) => { ui(); if (on) { if (X.out.length) toast('Internet is back. Uploading ' + X.out.length + ' saved record(s)...', 'info'); setTimeout(sync, 600); setTimeout(warm, 4000); } }); });
 })(window, document);
