@@ -29,7 +29,7 @@
       const payload = {}; ['name', 'phone', 'email', 'contactPerson', 'paymentTerms', 'address'].forEach((k) => { if (s[k] != null && String(s[k]).trim() !== '') payload[k] = String(s[k]).trim(); });
       if (!payload.name) throw new Error('Enter the supplier name');
       if (s.remote) await Api.put('/suppliers/' + s.id, payload);
-      else { let ok = false; try { await Api.post('/suppliers', payload); ok = true; } catch (e) { /* keep it on this device instead */ }
+      else { let ok = false; try { await Api.post('/suppliers', payload, { idempotencyKey: 'sup-' + payload.name.toLowerCase() }); ok = true; } catch (e) { /* keep it on this device instead */ }
         const arr = this.local().filter((x) => x.id !== s.id && x.name.toLowerCase() !== payload.name.toLowerCase()); if (ok) ls.set('wt.suppliers', arr); else ls.set('wt.suppliers', [...arr, { ...payload, id: s.id || 'L' + Date.now() }]); }
       this.list = null; await this.all(true);
     },
@@ -89,27 +89,43 @@
     });
   }
 
+  const supOpts = (dir, cur) => (dir.length ? '' : '<option value="">No suppliers yet - tap + New Supplier</option>') + dir.map((x) => `<option value="${E(x.name)}" ${x.name === cur ? 'selected' : ''}>${E(x.name)}${x.pending || x.offline ? ' (not synced)' : ''}</option>`).join('');
+  /** Register a supplier without leaving the purchase screen. Works offline: it is queued and uploaded later (one record, never two). */
+  function supplierModal(dir, onSaved) {
+    const f = { name: '', phone: '', email: '', contactPerson: '', paymentTerms: '', address: '' };
+    sheet('New supplier', `<div class="wt-f"><div style="grid-column:1/-1"><label>Supplier name *</label><input data-k="name" placeholder="e.g. Bottle World Ltd" autocomplete="off"></div><div><label>Phone</label><input data-k="phone" inputmode="tel" placeholder="07XX XXX XXX"></div><div><label>Email</label><input data-k="email" inputmode="email" placeholder="optional"></div><div><label>Contact person</label><input data-k="contactPerson"></div><div><label>Payment terms</label><input data-k="paymentTerms" placeholder="e.g. 30 days"></div><div style="grid-column:1/-1"><label>Address</label><input data-k="address"></div></div><div id="se" class="warn" hidden style="margin-top:8px"></div><button class="wt-btn aq wt-run" id="go">${IC('checkc', 20)} Save supplier</button>`, (d, close) => {
+      bind(d, f, () => { $('#se', d).hidden = true; }); setTimeout(() => { const i = $('[data-k="name"]', d); if (i) i.focus(); }, 50);
+      const fail = (m) => { const e = $('#se', d); e.textContent = m; e.hidden = false; throw new Error(m); };
+      $('#go', d).onclick = (e) => run(e.currentTarget, async () => {
+        const nm = f.name.trim().replace(/\s+/g, ' '); if (nm.length < 2) fail('Enter the supplier name (at least 2 letters).');
+        if (f.phone.trim() && !/^\+?[0-9 ()-]{9,16}$/.test(f.phone.trim())) fail('That phone number does not look right.');
+        if (f.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email.trim())) fail('That email address does not look right.');
+        const ex = dir.find((x) => x.name.toLowerCase() === nm.toLowerCase()); if (ex) { close(); toast.ok(ex.name + ' already exists. It is selected.'); onSaved(ex); return; }
+        await SUP.save({ ...f, name: nm }); const saved = (SUP.list || []).find((x) => x.name.toLowerCase() === nm.toLowerCase()) || { name: nm, phone: f.phone.trim() };
+        close(); toast.ok('Supplier saved and selected' + (window.WTOffline && window.WTOffline.status().offline ? ' (uploads when the internet is back)' : '')); onSaved(saved); });
+    });
+  }
   /* ---------- buy stock (supplier remembered per material, new supplier saved automatically) ---------- */
   async function buyStock({ done, supplier, materialId } = {}) {
     const [mats, dir] = await Promise.all([list((await Api.get('/water/materials', { ...qs(), limit: 200 })).data.materials || []), SUP.all()]);
     if (!mats.length) { toast.err('Add a material first'); return; }
     const first = mats.find((m) => m.id === materialId) || mats[0], usual = supplier || ls.get('wt.matsup.' + first.id, '');
     const cost0 = (m) => ru(m.avgCost != null ? m.avgCost : m.unitCost != null ? m.unitCost : m.currentQty > 0 ? m.stockValue / m.currentQty : 0) || '';
-    const f = { supplier: usual || (dir[0] && dir[0].name) || '__new', newName: '', newPhone: '', invoice: '', transport: '', method: 'CASH', paid: '', receive: true }; const rows = [{ m: first.id, q: '', c: cost0(first) }];
-    sheet('Buy stock', `<div class="wt-f"><div><label>Supplier</label><select data-k="supplier">${dir.map((s) => `<option value="${E(s.name)}" ${s.name === f.supplier ? 'selected' : ''}>${E(s.name)}</option>`).join('')}<option value="__new" ${f.supplier === '__new' ? 'selected' : ''}>+ New supplier...</option></select></div><div><label>Invoice no (optional)</label><input data-k="invoice"></div>
-      <div id="nsw" style="grid-column:1/-1;display:none"><div class="wt-f" style="grid-template-columns:1fr 1fr"><div><label>New supplier name</label><input data-k="newName" list="wt-suplist" placeholder="Saved automatically"></div><div><label>Phone (optional)</label><input data-k="newPhone" inputmode="tel"></div></div></div></div>
+    const f = { supplier: (dir.some((s) => s.name === usual) ? usual : '') || (dir[0] && dir[0].name) || '', newName: '', newPhone: '', invoice: '', transport: '', method: 'CASH', paid: '', receive: true }; const rows = [{ m: first.id, q: '', c: cost0(first) }];
+    sheet('Buy stock', `<div class="wt-f"><div><label>Supplier</label><div style="display:flex;gap:6px"><select data-k="supplier" id="supsel" style="flex:1;min-width:0">${supOpts(dir, f.supplier)}</select><button type="button" class="wt-btn sec" id="nsup" style="white-space:nowrap">${IC('plus', 16)} New Supplier</button></div></div><div><label>Invoice no (optional)</label><input data-k="invoice"></div></div>
       <h4 class="rp-h">Items bought</h4><div id="rw"></div><button class="wt-btn sec" id="ad" style="margin:6px 0">${IC('plus', 16)} Add another item</button>
       <div class="wt-f"><div><label>Transport cost</label><input data-k="transport" inputmode="decimal"></div><div><label>Paid now</label><input data-k="paid" inputmode="decimal" placeholder="0 = on credit"></div><div><label>Paid by</label><select data-k="method"><option value="CASH">Cash</option><option value="MPESA">M-Pesa</option><option value="BANK">Bank</option></select></div></div>
       <label class="wt-row" style="cursor:pointer"><input type="checkbox" data-k="receive" checked style="width:20px;height:20px"><span style="flex:1">Goods arrived. Add to stock now.</span></label>
       <div class="wt-sum" style="margin:8px 0"><div class="row"><span>Items total</span><b id="tt">0</b></div><div class="row"><span>Still to pay</span><b id="due">0</b></div></div><button class="wt-btn aq wt-run" id="go">${IC('checkc', 20)} Save purchase</button>`, (d, close) => {
-      const tot = () => rows.reduce((a, r) => a + val(r.q) * val(r.c), 0) + val(f.transport), upd = () => { $('#nsw', d).style.display = f.supplier === '__new' ? '' : 'none'; $('#tt', d).textContent = money(ru(tot())); $('#due', d).textContent = money(Math.max(0, ru(tot() - val(f.paid)))); };
+      const tot = () => rows.reduce((a, r) => a + val(r.q) * val(r.c), 0) + val(f.transport), upd = () => { $('#tt', d).textContent = money(ru(tot())); $('#due', d).textContent = money(Math.max(0, ru(tot() - val(f.paid)))); };
       bind(d, f, upd);
+      $('#nsup', d).onclick = () => supplierModal(dir, (sp) => { if (!dir.some((x) => x.name.toLowerCase() === sp.name.toLowerCase())) dir.push(sp); const real = dir.find((x) => x.name.toLowerCase() === sp.name.toLowerCase()); f.supplier = real.name; $('#supsel', d).innerHTML = supOpts(dir, f.supplier); $('#supsel', d).value = f.supplier; upd(); });
       const draw = () => { $('#rw', d).innerHTML = rows.map((r, i) => `<div class="wt-f" style="grid-template-columns:2fr 1fr 1fr auto;margin-bottom:6px"><select data-r="${i}" data-f="m">${mats.map((m) => `<option value="${m.id}" ${m.id === r.m ? 'selected' : ''}>${E(m.name)} (${E(m.purchaseUnit || m.stockUnit)})</option>`).join('')}</select><input data-r="${i}" data-f="q" inputmode="decimal" placeholder="Qty" value="${r.q}"><input data-r="${i}" data-f="c" inputmode="decimal" placeholder="Unit cost" value="${r.c}">${rows.length > 1 ? `<button class="wt-btn sec" data-x="${i}" style="min-height:44px">${IC('x', 16)}</button>` : '<span></span>'}</div>`).join('');
         d.querySelectorAll('[data-r]').forEach((x) => { x.oninput = x.onchange = () => { const r = rows[+x.dataset.r]; r[x.dataset.f] = x.value; if (x.dataset.f === 'm') { const m = mats.find((q) => q.id === x.value); r.c = cost0(m); const u = ls.get('wt.matsup.' + x.value, ''); if (u && f.supplier !== u && dir.some((s) => s.name === u) && rows.length === 1) { f.supplier = u; $('[data-k="supplier"]', d).value = u; } draw(); } upd(); }; });
         d.querySelectorAll('[data-x]').forEach((x) => x.onclick = () => { rows.splice(+x.dataset.x, 1); draw(); upd(); }); upd(); };
       draw(); $('#ad', d).onclick = () => { rows.push({ m: mats[0].id, q: '', c: cost0(mats[0]) }); draw(); };
       $('#go', d).onclick = (e) => run(e.currentTarget, async () => {
-        const name = (f.supplier === '__new' ? f.newName : f.supplier).trim(); if (!name) throw new Error('Choose or enter the supplier');
+        const name = String(f.supplier || '').trim(); if (!name) throw new Error('Choose a supplier, or tap + New Supplier to add one');
         const lines = rows.filter((r) => val(r.q) > 0).map((r) => ({ materialId: r.m, quantity: val(r.q), unitCost: val(r.c) })); if (!lines.length) throw new Error('Enter a quantity');
         const paid = val(f.paid); let p = (await Api.post('/water/material-purchases', { branchId: S.branch, supplierName: name, ...(f.invoice && { invoiceNo: f.invoice.trim() }), lines, transportCost: val(f.transport), ...(paid > 0 && { payment: { amount: paid, method: f.method } }) }, { idempotencyKey: KEY() })).data.purchase;
         await SUP.ensure(name, { phone: f.newPhone }); lines.forEach((l) => ls.set('wt.matsup.' + l.materialId, name));

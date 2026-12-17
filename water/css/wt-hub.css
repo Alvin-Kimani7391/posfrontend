@@ -113,3 +113,26 @@
   .wt-bot .cnt b{font-size:34px}.wt-done h2{font-size:21px}.wt-bellw .pn{position:fixed;left:8px;right:8px;top:60px;width:auto}
 }
 @media(prefers-reduced-motion:reduce){.wb,.wbw,.wbc,.wbl,.wbs,.wbp,.wbelt{animation-duration:6s!important;animation-iteration-count:infinite!important}}
+
+/* realistic bottling line: 8s cycle per bottle, 4 bottles 2s apart. Stops: filler x240, capper x450, labeller x650, carton x825 */
+.wt-hero .hr svg,.wt-bot .scn svg{box-shadow:0 8px 28px rgba(11,42,82,.35)}
+.rbx{animation:rbMove 8s linear infinite;animation-delay:var(--d,0s)}
+.rbw{transform-origin:50% 100%;transform-box:fill-box;animation:rbFill 8s linear infinite;animation-delay:var(--d,0s)}
+.rbs{opacity:0;animation:rbStream 8s linear infinite;animation-delay:var(--d,0s)}
+.rbc{opacity:0;animation:rbCap 8s linear infinite;animation-delay:var(--d,0s)}
+.rbl{opacity:0;transform-box:fill-box;transform-origin:0 50%;animation:rbLabel 8s linear infinite;animation-delay:var(--d,0s)}
+.rbb1,.rbb2,.rbb3{animation:rbBub 1.6s ease-in infinite}.rbb2{animation-delay:-.5s}.rbb3{animation-delay:-1s}
+.rbhead{animation:rbPress 2s ease-in-out infinite}
+.rbreel{transform-box:fill-box;transform-origin:50% 50%;animation:rbSpin 2s linear infinite}
+.rbtops{animation:rbTops 2s ease-in-out infinite}
+@keyframes rbMove{0%{transform:translateX(-60px);opacity:1}14%{transform:translateX(240px)}28%{transform:translateX(240px)}38%{transform:translateX(450px)}50%{transform:translateX(450px)}60%{transform:translateX(650px)}72%{transform:translateX(650px)}84%{transform:translateX(825px) translateY(0);opacity:1}93%{transform:translateX(825px) translateY(34px);opacity:1}94%,100%{transform:translateX(825px) translateY(34px);opacity:0}}
+@keyframes rbFill{0%,14%{transform:scaleY(0)}27%,100%{transform:scaleY(1)}}
+@keyframes rbStream{0%,13%{opacity:0}15%,27%{opacity:.95}29%,100%{opacity:0}}
+@keyframes rbCap{0%,39%{opacity:0;transform:translateY(-34px)}45%,100%{opacity:1;transform:translateY(0)}}
+@keyframes rbLabel{0%,61%{opacity:0;transform:scaleX(0)}70%,100%{opacity:1;transform:scaleX(1)}}
+@keyframes rbPress{0%,48%{transform:translateY(-4px)}56%{transform:translateY(8px)}66%,100%{transform:translateY(-4px)}}
+@keyframes rbBub{0%{transform:translateY(0);opacity:.8}100%{transform:translateY(-70px);opacity:0}}
+@keyframes rbSpin{to{transform:rotate(360deg)}}
+@keyframes rbTops{0%,100%{transform:translateY(0)}50%{transform:translateY(2px)}}
+.wt-bot.done .rbx,.wt-bot.done .rbw,.wt-bot.done .rbs,.wt-bot.done .rbc,.wt-bot.done .rbl,.wt-bot.err .rbx,.wt-bot.err .rbw,.wt-bot.err .rbs,.wt-bot.err .rbc,.wt-bot.err .rbl,.wt-bot.done .rbreel,.wt-bot.done .rbhead{animation-play-state:paused}
+@media(prefers-reduced-motion:reduce){.rbx,.rbw,.rbs,.rbc,.rbl{animation-duration:8s!important;animation-iteration-count:infinite!important}}

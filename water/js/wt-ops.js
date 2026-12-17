@@ -21,7 +21,7 @@
   V.production = async (pg) => {
     let status = '';
     const draw = async () => {
-      const { data } = await Api.get('/water/production', { ...qs(), limit: 60, ...(status && { status }) }); const items = list(data.batches || data);
+      const { data } = await Api.get('/water/production', { ...qs(), limit: 60, ...(status && { status }) }); const q = (($('#bq', pg) || {}).value || '').trim().toLowerCase(); const items = list(data.batches || data).filter((b) => !q || JSON.stringify([b.batchNo, b.product && b.product.name, b.line, b.notes]).toLowerCase().includes(q));
       const open = items.filter((b) => ['DRAFT', 'APPROVED', 'IN_PROGRESS', 'INSPECTION'].includes(b.status)).length;
       $('#pb', pg).innerHTML = items.length ? items.map((b) => { const s = BST[b.status] || [b.status, '']; const c = b.consumption; const i = b.inspection;
         return `<div class="wt-card pb" data-id="${b.id}" style="cursor:pointer"><div style="display:flex;gap:12px;align-items:center"><div class="pbimg">${imgOf({ id: b.product.id, name: b.product.name, volumeLitres: b.product.volumeLitres })}</div><div style="flex:1;min-width:0"><div style="display:flex;justify-content:space-between;gap:6px"><b>${E(b.batchNo)}</b><span>${b.offline ? pill(b.pending ? 'offline · not synced' : 'offline', 'warn') + ' ' : ''}${pill(s[0], s[1])}</span></div><div class="mut sm">${E(b.product.name)} · ${fmt(b.plannedUnits)} planned</div><div class="mut sm">${E(b.tank.name)} · ${dt(b.createdAt)}</div></div></div>
@@ -29,9 +29,9 @@
       pg.querySelectorAll('.pb').forEach((c) => c.onclick = () => detail(c.dataset.id));
       $('#po', pg).textContent = open;
     };
-    pg.innerHTML = `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px">${tabs([['', 'All'], ['DRAFT', 'Draft'], ['APPROVED', 'Approved'], ['IN_PROGRESS', 'In progress'], ['INSPECTION', 'Inspection'], ['COMPLETED', 'Completed']], status)}<span class="mut sm" style="flex:1"><b id="po">0</b> open batches</span><button class="wt-btn" id="nb">${IC('plus', 18, 2.4)} New batch</button></div><div class="wt-grid pbgrid" id="pb"></div>`;
+    pg.innerHTML = `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px">${tabs([['', 'All'], ['DRAFT', 'Draft'], ['APPROVED', 'Approved'], ['IN_PROGRESS', 'In progress'], ['INSPECTION', 'Inspection'], ['COMPLETED', 'Completed']], status)}<input id="bq" type="search" placeholder="Search batch or product" style="max-width:220px"><span class="mut sm" style="flex:1"><b id="po">0</b> open batches</span><button class="wt-btn" id="nb">${IC('plus', 18, 2.4)} New batch</button></div><div class="wt-grid pbgrid" id="pb"></div>`;
     pg.querySelectorAll('[data-tabs] button').forEach((b) => b.onclick = () => { status = b.dataset.t; pg.querySelectorAll('[data-tabs] button').forEach((x) => x.classList.toggle('on', x === b)); draw(); });
-    $('#nb', pg).onclick = () => newBatch(draw); await draw();
+    $('#nb', pg).onclick = () => newBatch(draw); $('#bq', pg).oninput = () => draw(); await draw();
     const hash = location.hash.split('/')[2]; if (hash) detail(hash);
   };
   async function newBatch(done) {

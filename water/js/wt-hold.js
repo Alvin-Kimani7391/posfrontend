@@ -63,6 +63,23 @@
     });
   }
 
+  /* ---- production DRAFTS (unfinished bottling batches): saved on this device, editable, completed later online or offline ---- */
+  const DK = 'pdrafts';
+  async function dLoad() {
+    try { const d = await db(); const v = await new Promise((res, rej) => { const q = d.transaction('kv').objectStore('kv').get(DK); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); if (Array.isArray(v)) return v; } catch (e) { /* fall back */ }
+    try { return JSON.parse(localStorage.getItem('wt.pdrafts.v1') || '[]'); } catch (e) { return []; }
+  }
+  async function dSave(list) {
+    try { localStorage.setItem('wt.pdrafts.v1', JSON.stringify(list)); } catch (e) { /* ignore */ }
+    try { const d = await db(); await new Promise((res, rej) => { const t = d.transaction('kv', 'readwrite'); t.objectStore('kv').put(list, DK); t.oncomplete = res; t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); }); return true; } catch (e) { return true; }
+  }
+  window.WT.drafts = {
+    list: async () => (await dLoad()).filter((x) => !x.branch || !S.branch || x.branch === S.branch),
+    /** create (no id) or update (id) a draft; returns the saved draft */
+    async save(d) { const all = await dLoad(), cur = d.id && all.find((x) => x.id === d.id), rec = { ...(cur || {}), ...d, id: (cur && cur.id) || uid(), branch: S.branch, savedAt: new Date().toISOString(), createdAt: (cur && cur.createdAt) || new Date().toISOString() }; await dSave(cur ? all.map((x) => (x.id === rec.id ? rec : x)) : [rec, ...all]); return rec; },
+    async remove(id) { await dSave((await dLoad()).filter((x) => x.id !== id)); },
+  };
+
   window.WT.hold = { park, resume, remove, view, count, badge, list: load };
   setInterval(badge, 4000); setTimeout(badge, 1500);
 })();

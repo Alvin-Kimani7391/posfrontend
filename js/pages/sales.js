@@ -56,7 +56,7 @@
  *                        M-PESA code if matching is ambiguous), then completes the sale
  *        BANK / CARD  -> optional reference, then Complete sale
  *        CREDIT       -> pick the customer, then Complete sale
- *   5. Receipt opens after every sale (auto-print requested).
+ *   5. The receipt prints by itself after every sale (no receipt window); then the drawer step, if change is due.
  *
  * CASH DRAWER (see js/core/cash-drawer.js)
  *   - The drawer is kept shut for every sale. It opens ONLY when a CASH sale has change
@@ -182,6 +182,19 @@
   function autoPrintSet(on) {
     try { if (window.PosBoost && window.PosBoost.autoPrint) window.PosBoost.autoPrint.set(!!on); } catch { /* ignore */ }
     try { localStorage.setItem(AUTOPRINT_KEY, on ? '1' : '0'); } catch { /* private mode */ }
+  }
+  /**
+   * After payment the receipt prints BY ITSELF: no receipt window, no Print / Close question. (Choosing "Complete sale & print receipt"
+   * is the cashier's request to print.) The cash drawer step comes after this. Resolves when the print has been handed over
+   * (never waits more than 4 seconds, so a slow printer can never hold up the drawer or the next sale).
+   */
+  async function printSaleReceipt(receipt) {
+    if (!receipt) return;
+    try {
+      await Promise.race([window.ReceiptView.printReceipt(receipt), new Promise((r) => setTimeout(r, 4000))]);
+    } catch (err) {
+      window.UI.toast.error(`Sale saved, but the receipt could not be printed: ${err && err.message ? err.message : 'printer problem'}. Reprint it from Sales history.`);
+    }
   }
   function paintAutoPrint() {
     const on = autoPrintGet();
@@ -1412,11 +1425,6 @@
             <button type="button" class="btn btn-primary pz-scan-btn" id="pos-scan-btn">
               ${window.BarcodeScanner.cameraIconSvg} <span class="pz-scan-label">Scan barcode</span>
             </button>` : ''}
-          <label class="pz-autoprint" id="pz-autoprint-wrap" title="Print the receipt automatically after each sale. When off, no receipt opens after a sale (reprint any time from Sales history)." style="display:inline-flex;align-items:center;gap:8px;padding:0 12px;height:40px;border:1px solid var(--color-border);border-radius:var(--radius-md,10px);background:var(--color-surface,#fff);cursor:pointer;white-space:nowrap;font-size:13px;font-weight:600;user-select:none">
-            <input type="checkbox" id="pb-autoprint" ${autoPrintGet() ? 'checked' : ''} style="position:absolute;opacity:0;width:0;height:0" />
-            <span id="pz-ap-track" style="position:relative;width:34px;height:20px;border-radius:999px;flex:none;transition:background .15s"><span id="pz-ap-knob" style="position:absolute;top:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.3);transition:left .15s"></span></span>
-            <span>Receipt</span>
-          </label>
           <div class="pz-keys" aria-hidden="true">
             <span><kbd class="kbd">F2</kbd> search</span>
             <span><kbd class="kbd">↑</kbd><kbd class="kbd">↓</kbd> pick</span>
@@ -1512,11 +1520,6 @@
 
     attachHardwareScanner();
     paintAutoPrint();
-    $('pb-autoprint')?.addEventListener('change', (e) => {
-      autoPrintSet(e.target.checked);
-      paintAutoPrint();
-      window.UI.toast.success(e.target.checked ? 'Receipts will print automatically after each sale' : 'Receipt off: no receipt will show after a sale (find it in Sales history)');
-    });
     if (window.PosBoost && !boostWired) {
       boostWired = true;
       window.PosBoost.keepScannerReady(() => (state.view === 'new-sale' ? $('pos-search') : null)); // scanner always typing into the search box
@@ -4593,8 +4596,7 @@
         window.UI.toast.success(data.offline ? `Sale ${data.sale.receiptNumber} saved on this till` : `Sale ${data.sale.receiptNumber} completed`);
         setTimeout(() => { loadShift().catch(() => {}); }, 1200);
         retailIndex.refreshSoon(60000);
-        try { if (autoPrintGet()) window.ReceiptView.showReceiptModal(data.receipt, { autoPrint: true }); }
-        catch (receiptErr) { window.UI.toast.error(`Sale saved, but the receipt could not be shown: ${receiptErr.message}`); }
+        printSaleReceipt(data.receipt); // prints by itself, no receipt window
         lcDrop('h|'); lcDrop('d|'); setTimeout(warmLists, 600);
       } catch (err) {
         const netIssue = err && (err.code === 'NETWORK_ERROR' || /network|timeout|failed to fetch/i.test(String(err.message || '')));
@@ -4692,11 +4694,14 @@
       }
 
       const drawerDriven = change > 0 && !!window.CashDrawer && window.CashDrawer.isEnabled();
+      if (document.querySelector('.modal-backdrop')) window.UI.closeModal();
+      // ORDER: payment -> receipt prints by itself -> then, only if change is due, the drawer opens (and its "close the drawer" screen).
+      // No change to give: the sale is simply complete and the drawer stays shut.
+      const invoiceSale = payload.channel === 'WHOLESALE' && !data.offline && data.sale && data.sale._id && window.InvoiceView;
+      if (!invoiceSale) await printSaleReceipt(data.receipt);
       if (drawerDriven) {
         window.CashDrawer.beginChange({ change, tendered, due, receiptNumber: data.sale.receiptNumber, saleId: data.sale._id || '' });
       }
-      // No change to give: the drawer stays shut (it opens only when change is due)
-      if (document.querySelector('.modal-backdrop')) window.UI.closeModal();
       window.UI.toast.success(data.offline ? `Sale ${data.sale.receiptNumber} saved on this till` : `Sale ${data.sale.receiptNumber} completed${onCredit ? ' (balance on credit)' : ''}`);
       if (change > 0 && !drawerDriven) window.UI.toast.success(`Give change: ${fm(change)}`);
       resetCart();
@@ -4708,8 +4713,8 @@
         // Wholesale sales open the professional invoice (receipt is one tap away); retail keeps the auto-printing receipt.
         if (payload.channel === 'WHOLESALE' && !data.offline && data.sale && data.sale._id && window.InvoiceView) {
           window.InvoiceView.open(data.sale._id, { receipt: data.receipt, title: `Invoice ${data.sale.invoiceNumber || data.sale.receiptNumber}` });
-        } else if (autoPrintGet()) window.ReceiptView.showReceiptModal(data.receipt, { autoPrint: true });
-        // Receipt switch OFF: nothing opens after the sale. The receipt stays available under Sales history > View sale > Receipt.
+        }
+        // Retail receipts were already printed above, with no receipt window. Reprints live under Sales history > View sale > Receipt.
       } catch (receiptErr) {
         window.UI.toast.error(`Sale saved, but the receipt could not be shown: ${receiptErr.message}`);
       }
