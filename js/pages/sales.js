@@ -56,7 +56,7 @@
  *                        M-PESA code if matching is ambiguous), then completes the sale
  *        BANK / CARD  -> optional reference, then Complete sale
  *        CREDIT       -> pick the customer, then Complete sale
- *   5. The receipt prints by itself after every sale (no receipt window); then the drawer step, if change is due.
+ *   5. With the Receipt switch ON the receipt prints by itself after the sale (no receipt window); then the drawer step, if change is due.
  *
  * CASH DRAWER (see js/core/cash-drawer.js)
  *   - The drawer is kept shut for every sale. It opens ONLY when a CASH sale has change
@@ -184,8 +184,8 @@
     try { localStorage.setItem(AUTOPRINT_KEY, on ? '1' : '0'); } catch { /* private mode */ }
   }
   /**
-   * After payment the receipt prints BY ITSELF: no receipt window, no Print / Close question. (Choosing "Complete sale & print receipt"
-   * is the cashier's request to print.) The cash drawer step comes after this. Resolves when the print has been handed over
+   * With the Receipt switch ON, the receipt prints BY ITSELF after payment: no receipt window, no Print / Close question.
+   * The cash drawer step comes after this. Resolves when the print has been handed over
    * (never waits more than 4 seconds, so a slow printer can never hold up the drawer or the next sale).
    */
   async function printSaleReceipt(receipt) {
@@ -1425,6 +1425,11 @@
             <button type="button" class="btn btn-primary pz-scan-btn" id="pos-scan-btn">
               ${window.BarcodeScanner.cameraIconSvg} <span class="pz-scan-label">Scan barcode</span>
             </button>` : ''}
+          <label class="pz-autoprint" id="pz-autoprint-wrap" title="Print the receipt automatically after each sale. When off, no receipt opens after a sale (reprint any time from Sales history)." style="display:inline-flex;align-items:center;gap:8px;padding:0 12px;height:40px;border:1px solid var(--color-border);border-radius:var(--radius-md,10px);background:var(--color-surface,#fff);cursor:pointer;white-space:nowrap;font-size:13px;font-weight:600;user-select:none">
+            <input type="checkbox" id="pb-autoprint" ${autoPrintGet() ? 'checked' : ''} style="position:absolute;opacity:0;width:0;height:0" />
+            <span id="pz-ap-track" style="position:relative;width:34px;height:20px;border-radius:999px;flex:none;transition:background .15s"><span id="pz-ap-knob" style="position:absolute;top:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.3);transition:left .15s"></span></span>
+            <span>Receipt</span>
+          </label>
           <div class="pz-keys" aria-hidden="true">
             <span><kbd class="kbd">F2</kbd> search</span>
             <span><kbd class="kbd">↑</kbd><kbd class="kbd">↓</kbd> pick</span>
@@ -1520,6 +1525,11 @@
 
     attachHardwareScanner();
     paintAutoPrint();
+    $('pb-autoprint')?.addEventListener('change', (e) => {
+      autoPrintSet(e.target.checked);
+      paintAutoPrint();
+      window.UI.toast.success(e.target.checked ? 'Receipts will print automatically after each sale' : 'Receipt off: no receipt will show after a sale (find it in Sales history)');
+    });
     if (window.PosBoost && !boostWired) {
       boostWired = true;
       window.PosBoost.keepScannerReady(() => (state.view === 'new-sale' ? $('pos-search') : null)); // scanner always typing into the search box
@@ -4596,7 +4606,7 @@
         window.UI.toast.success(data.offline ? `Sale ${data.sale.receiptNumber} saved on this till` : `Sale ${data.sale.receiptNumber} completed`);
         setTimeout(() => { loadShift().catch(() => {}); }, 1200);
         retailIndex.refreshSoon(60000);
-        printSaleReceipt(data.receipt); // prints by itself, no receipt window
+        if (autoPrintGet()) printSaleReceipt(data.receipt); // switch ON: prints by itself, no receipt window
         lcDrop('h|'); lcDrop('d|'); setTimeout(warmLists, 600);
       } catch (err) {
         const netIssue = err && (err.code === 'NETWORK_ERROR' || /network|timeout|failed to fetch/i.test(String(err.message || '')));
@@ -4698,7 +4708,7 @@
       // ORDER: payment -> receipt prints by itself -> then, only if change is due, the drawer opens (and its "close the drawer" screen).
       // No change to give: the sale is simply complete and the drawer stays shut.
       const invoiceSale = payload.channel === 'WHOLESALE' && !data.offline && data.sale && data.sale._id && window.InvoiceView;
-      if (!invoiceSale) await printSaleReceipt(data.receipt);
+      if (!invoiceSale && autoPrintGet()) await printSaleReceipt(data.receipt); // switch ON: prints by itself. OFF: nothing opens
       if (drawerDriven) {
         window.CashDrawer.beginChange({ change, tendered, due, receiptNumber: data.sale.receiptNumber, saleId: data.sale._id || '' });
       }
