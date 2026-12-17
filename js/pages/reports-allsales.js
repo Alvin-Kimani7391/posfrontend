@@ -84,6 +84,8 @@
 
   /* ---------------------------------------------------------------- state (kept while the page stays open) */
   const S = { q: '', f: {}, page: 1, limit: 25, open: false };
+  /** A completed sale whose profit (sales - tax - cost) is below zero: it was sold at a loss. */
+  const isLoss = (s) => s.saleStatus !== 'CANCELLED' && s.profit !== undefined && Number(s.profit) < 0;
   const SEL = (id, label, opts, val) => `<label>${esc(label)}<select class="select" id="${id}">${opts.map(([k, l]) => `<option value="${esc(k)}" ${String(val || '') === String(k) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
   const OPT = {
     status: [['', 'Completed & cancelled'], ['COMPLETED', 'Completed only'], ['CANCELLED', 'Cancelled only']],
@@ -106,7 +108,7 @@
       const f = S.f;
       $('#as-fp').innerHTML = SEL('f-status', 'Sale status', OPT.status, f.status) + SEL('f-pay', 'Payment status', OPT.pay, f.pay) + SEL('f-method', 'Paid with', OPT.method, f.method) + SEL('f-channel', 'Channel', OPT.channel, f.channel) + SEL('f-source', 'Source', OPT.source, f.source) + SEL('f-cust', 'Customer', OPT.cust, f.cust) +
         `<label>Min total<input class="input" id="f-min" type="number" min="0" step="any" inputmode="decimal" value="${esc(f.min || '')}"></label><label>Max total<input class="input" id="f-max" type="number" min="0" step="any" inputmode="decimal" value="${esc(f.max || '')}"></label>` + SEL('f-sort', 'Sort by', OPT.sort, f.sort || 'newest') +
-        `<div class="as-checks"><label><input type="checkbox" id="f-disc" ${f.disc ? 'checked' : ''}> Had a discount</label><label><input type="checkbox" id="f-ref" ${f.ref ? 'checked' : ''}> Has refunds</label><label><input type="checkbox" id="f-bal" ${f.bal ? 'checked' : ''}> Money still owed</label><label><input type="checkbox" id="f-off" ${f.off ? 'checked' : ''}> Made offline</label><label><input type="checkbox" id="f-flag" ${f.flag ? 'checked' : ''}> Flagged for review</label></div>
+        `<div class="as-checks"><label style="color:var(--color-danger);font-weight:700"><input type="checkbox" id="f-loss" ${f.loss ? 'checked' : ''}> Negative profit only (sold at a loss)</label><label><input type="checkbox" id="f-disc" ${f.disc ? 'checked' : ''}> Had a discount</label><label><input type="checkbox" id="f-ref" ${f.ref ? 'checked' : ''}> Has refunds</label><label><input type="checkbox" id="f-bal" ${f.bal ? 'checked' : ''}> Money still owed</label><label><input type="checkbox" id="f-off" ${f.off ? 'checked' : ''}> Made offline</label><label><input type="checkbox" id="f-flag" ${f.flag ? 'checked' : ''}> Flagged for review</label></div>
         <label style="justify-content:flex-end"><button class="btn btn-secondary" id="as-clear" type="button">Clear filters</button></label>`;
       $('#as-fp').classList.toggle('open', !!S.open);
       $('#as-fp').querySelectorAll('select,input').forEach((c) => c.addEventListener('change', () => { read(); S.page = 1; run(); }));
@@ -115,7 +117,7 @@
     }
     function read() {
       const v = (id) => { const e = $('#' + id); return e ? e.value : ''; }, c = (id) => { const e = $('#' + id); return !!(e && e.checked); };
-      S.f = { status: v('f-status'), pay: v('f-pay'), method: v('f-method'), channel: v('f-channel'), source: v('f-source'), cust: v('f-cust'), min: v('f-min'), max: v('f-max'), sort: v('f-sort'), disc: c('f-disc'), ref: c('f-ref'), bal: c('f-bal'), off: c('f-off'), flag: c('f-flag') };
+      S.f = { status: v('f-status'), pay: v('f-pay'), method: v('f-method'), channel: v('f-channel'), source: v('f-source'), cust: v('f-cust'), min: v('f-min'), max: v('f-max'), sort: v('f-sort'), disc: c('f-disc'), ref: c('f-ref'), bal: c('f-bal'), off: c('f-off'), flag: c('f-flag'), loss: c('f-loss') };
       active();
     }
     function active() {
@@ -124,7 +126,7 @@
       if (f.status) tags.push(['status', lab(OPT.status, f.status)]); if (f.pay) tags.push(['pay', lab(OPT.pay, f.pay)]); if (f.method) tags.push(['method', 'Paid with ' + lab(OPT.method, f.method)]);
       if (f.channel) tags.push(['channel', lab(OPT.channel, f.channel)]); if (f.source) tags.push(['source', lab(OPT.source, f.source)]); if (f.cust) tags.push(['cust', lab(OPT.cust, f.cust)]);
       if (f.min) tags.push(['min', 'Min ' + fm(f.min)]); if (f.max) tags.push(['max', 'Max ' + fm(f.max)]);
-      if (f.disc) tags.push(['disc', 'Discounted']); if (f.ref) tags.push(['ref', 'Refunded']); if (f.bal) tags.push(['bal', 'Owing']); if (f.off) tags.push(['off', 'Offline']); if (f.flag) tags.push(['flag', 'Flagged']);
+      if (f.disc) tags.push(['disc', 'Discounted']); if (f.ref) tags.push(['ref', 'Refunded']); if (f.bal) tags.push(['bal', 'Owing']); if (f.off) tags.push(['off', 'Offline']); if (f.flag) tags.push(['flag', 'Flagged']); if (f.loss) tags.push(['loss', 'Negative profit only']);
       $('#as-fc').textContent = tags.length ? ` (${tags.length})` : '';
       $('#as-act').innerHTML = tags.map(([k, l]) => `<span class="as-tag">${esc(l)}<button type="button" data-rm="${k}" aria-label="Remove filter">×</button></span>`).join('');
       $('#as-act').querySelectorAll('[data-rm]').forEach((b) => b.addEventListener('click', () => { delete S.f[b.dataset.rm]; S.page = 1; paintFilters(); run(); }));
@@ -139,12 +141,34 @@
     }
     async function fetchPage(page, limit) { const res = await window.Api.get('/reports/sales/all', query(page, limit)); return res && res.data !== undefined ? res.data : res; }
 
+    /* Negative-profit filter: the server cannot filter by profit, so every sale of the chosen dates/filters is loaded (up to 10,000,
+       200 at a time), only the ones with negative profit are kept, and paging happens here. Reused for 60 s while paging. */
+    let lossCache = null;
+    async function lossPage() {
+      const key = JSON.stringify(query(1, 200));
+      if (!lossCache || lossCache.key !== key || Date.now() - lossCache.at > 60000) {
+        let all = [], page = 1, pages = 1, first = null;
+        do { const d = await fetchPage(page, 200); if (!first) first = d; all = all.concat(d.items || []); pages = d.pages || 1; page += 1; } while (page <= pages && page <= 50);
+        lossCache = { key, at: Date.now(), all, canProfit: !!(first && first.summary && first.summary.estimatedProfit !== undefined), capped: pages > 50 };
+      }
+      if (!lossCache.canProfit) return { items: [], total: 0, page: 1, pages: 1, _noProfit: true };
+      const rows = lossCache.all.filter(isLoss);
+      const sum = (k) => rows.reduce((a, s) => a + (Number(s[k]) || 0), 0);
+      const total = rows.length; const pages = Math.max(1, Math.ceil(total / S.limit));
+      S.page = Math.min(Math.max(1, S.page), pages);
+      return {
+        items: rows.slice((S.page - 1) * S.limit, S.page * S.limit), total, page: S.page, pages, _capped: lossCache.capped,
+        summary: { sales: total, completed: total, cancelled: 0, revenue: sum('total'), average: total ? sum('total') / total : 0, paid: sum('amountPaid'), owed: sum('balance'), discount: sum('discount'), tax: sum('tax'), cancelledValue: 0, estimatedProfit: sum('profit') },
+      };
+    }
+
     async function run() {
       if (!alive || !host.isConnected) return;
       const my = ++token; $('#as-res').innerHTML = '<div class="card"><div class="skeleton" style="height:260px;margin:16px"></div></div>';
-      let d; try { d = await fetchPage(S.page, S.limit); } catch (e) { if (my === token) { $('#as-kp').innerHTML = ''; $('#as-res').innerHTML = `<div class="card">${window.UI.emptyStateHtml({ icon: 'alert', title: 'Could not load sales', message: e.message || 'Try again.' })}</div>`; } return; }
+      let d; try { d = S.f.loss ? await lossPage() : await fetchPage(S.page, S.limit); } catch (e) { if (my === token) { $('#as-kp').innerHTML = ''; $('#as-res').innerHTML = `<div class="card">${window.UI.emptyStateHtml({ icon: 'alert', title: 'Could not load sales', message: e.message || 'Try again.' })}</div>`; } return; }
       if (my !== token || !alive) return;
-      if (d.summary) kpis(d.summary);
+      if (d.summary) kpis(d.summary); else if (d._noProfit) $('#as-kp').innerHTML = '';
+      if (d._capped) window.UI.toast.info('Only the most recent 10,000 sales were checked. Choose a shorter date range to be sure none is missed.');
       table(d);
     }
 
@@ -152,7 +176,7 @@
       canProfit = s.estimatedProfit !== undefined;
       const k = (label, value, sub, tone, icon) => RT.kpi({ label, value, sub, tone, icon });
       $('#as-kp').innerHTML = `<div class="kpi-grid">${k('Sales found', n0(s.sales), `${n0(s.completed)} completed · ${n0(s.cancelled)} cancelled`, 'neutral', 'sales')}${k('Total sales', fm(s.revenue), 'Completed sales only', 'primary', 'sales')}${k('Average sale', fm(s.average), '', 'info', 'reports')}
-        ${k('Money collected', fm(s.paid), '', 'success', 'sales')}${k('Still owed', fm(s.owed), 'Credit / part-paid', s.owed > 0 ? 'warning' : 'neutral', 'reports')}${k('Discounts', fm(s.discount), '', 'neutral', 'reports')}${k('Tax', fm(s.tax), '', 'neutral', 'reports')}${s.cancelled ? k('Cancelled value', fm(s.cancelledValue), `${n0(s.cancelled)} sale${s.cancelled === 1 ? '' : 's'}`, 'warning', 'alert') : ''}${canProfit ? k('Estimated profit', fm(s.estimatedProfit), 'Sales − tax − cost', 'success', 'reports') : ''}</div>`;
+        ${k('Money collected', fm(s.paid), '', 'success', 'sales')}${k('Still owed', fm(s.owed), 'Credit / part-paid', s.owed > 0 ? 'warning' : 'neutral', 'reports')}${k('Discounts', fm(s.discount), '', 'neutral', 'reports')}${k('Tax', fm(s.tax), '', 'neutral', 'reports')}${s.cancelled ? k('Cancelled value', fm(s.cancelledValue), `${n0(s.cancelled)} sale${s.cancelled === 1 ? '' : 's'}`, 'warning', 'alert') : ''}${canProfit ? k('Estimated profit', fm(s.estimatedProfit), 'Sales − tax − cost', s.estimatedProfit < 0 ? 'danger' : 'success', 'reports') : ''}</div>`;
     }
 
     function row(s) {
@@ -163,14 +187,14 @@
         <td data-l="Customer">${s.customerName ? esc(s.customerName) : '<span class="text-muted">Walk-in</span>'}<small>${esc(s.customerPhone || '')}</small></td>
         <td data-l="Items">${esc(s.itemNames.join(', ') || '-')}${s.moreItems ? ` +${s.moreItems} more` : ''}<small>${n0(s.units)} unit${s.units === 1 ? '' : 's'} · ${esc(SOURCE[s.source] || nice(s.source))}${s.channel === 'WHOLESALE' ? ' · Wholesale' : ''}</small></td>
         <td class="num" data-l="Total"><b>${fm(s.total)}</b>${s.discount ? `<small>Disc ${fm(s.discount)}</small>` : ''}${s.refunded ? `<small style="color:var(--color-danger)">Refunded ${fm(s.refunded)}</small>` : ''}</td>
-        ${canProfit ? `<td class="num" data-l="Profit">${s.profit !== undefined ? fm(s.profit) : '-'}</td>` : ''}
+        ${canProfit ? `<td class="num" data-l="Profit">${s.profit !== undefined ? (Number(s.profit) < 0 && s.saleStatus !== 'CANCELLED' ? `<b style="color:var(--color-danger)">${fm(s.profit)}</b>` : fm(s.profit)) : '-'}</td>` : ''}
         <td data-l="Payment"><span class="badge ${PAY_BADGE[s.paymentStatus] || 'badge-neutral'}">${esc(nice(s.paymentStatus))}</span><small>${esc(s.methods.map(method).join(', '))}</small>${s.balance > 0 ? `<small style="color:var(--color-warning)">Owes ${fm(s.balance)}</small>` : ''}</td>
         <td data-l="Status">${cancelled ? '<span class="badge badge-danger">Cancelled</span>' : '<span class="badge badge-success">Completed</span>'}${s.isOffline ? '<small>Offline sale</small>' : ''}${s.flagged ? '<small style="color:var(--color-warning)">Flagged</small>' : ''}${cancelled && s.cancelReason ? `<small>${esc(s.cancelReason)}</small>` : ''}</td>
         <td class="as-more"><button type="button" class="btn btn-primary" data-det style="width:100%">View full details</button></td></tr>`;
     }
     function table(d) {
       const rows = d.items || [];
-      if (!rows.length) { $('#as-res').innerHTML = `<div class="card">${window.UI.emptyStateHtml({ icon: 'sales', title: 'No sales found', message: 'Try a wider date range, another branch or fewer filters.' })}</div>`; return; }
+      if (!rows.length) { $('#as-res').innerHTML = `<div class="card">${window.UI.emptyStateHtml(d._noProfit ? { icon: 'alert', title: 'Profit is hidden for your role', message: 'Only users who can see profit can filter by negative profit.' } : S.f.loss ? { icon: 'check', title: 'No sales at a loss', message: 'No sale in this period and filter had a negative profit.' } : { icon: 'sales', title: 'No sales found', message: 'Try a wider date range, another branch or fewer filters.' })}</div>`; return; }
       const pages = d.pages || 1;
       $('#as-res').innerHTML = `<div class="as-wrap"><table><thead><tr><th>Receipt</th><th>Branch / cashier</th><th>Customer</th><th>Items</th><th class="num">Total</th>${canProfit ? '<th class="num">Profit</th>' : ''}<th>Payment</th><th>Status</th></tr></thead><tbody>${rows.map(row).join('')}</tbody></table></div>
         <div class="as-pager"><span class="text-sm text-muted">${n0(d.total)} sale${d.total === 1 ? '' : 's'} · page ${d.page} of ${pages}</span><span class="as-bar"><select class="select" id="as-pl" aria-label="Rows per page">${[25, 50, 100, 200].map((n) => `<option value="${n}" ${n === S.limit ? 'selected' : ''}>${n} per page</option>`).join('')}</select><button class="btn btn-secondary" id="as-pv" ${d.page <= 1 ? 'disabled' : ''}>Previous</button><button class="btn btn-secondary" id="as-nx" ${d.page >= pages ? 'disabled' : ''}>Next</button></span></div>`;
@@ -188,6 +212,7 @@
       try {
         let all = [], page = 1, pages = 1;
         do { const d = await fetchPage(page, 200); all = all.concat(d.items || []); pages = d.pages || 1; page++; } while (page <= pages && page <= 50);
+        if (S.f.loss) all = all.filter(isLoss);
         if (!all.length) { window.UI.toast.info('Nothing to export'); return; }
         const head = ['Receipt', 'Invoice', 'Date', 'Branch', 'Cashier', 'Customer', 'Phone', 'Channel', 'Source', 'Items', 'Units', 'Subtotal', 'Discount', 'Tax', 'Total', 'Paid', 'Balance', 'Refunded', 'Payment status', 'Paid with', 'Sale status', 'Offline', 'Flagged', 'Notes / cancel reason', ...(all.some((s) => s.profit !== undefined) ? ['Cost', 'Profit'] : [])];
         const withProfit = head.length > 24;

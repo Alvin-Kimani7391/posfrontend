@@ -197,8 +197,10 @@
           <select class="select" id="status-filter" style="max-width: 180px" aria-label="Show">
             <option value="">Active products</option>
             <option value="archived">Archived products</option>
+            ${canSeeCost() ? '<option value="abnormal">⚠ Abnormal prices (cost above price)</option>' : ''}
           </select>
         </div>
+        <div id="abn-banner" hidden style="margin:0 0 var(--space-3);padding:var(--space-3) var(--space-4);border:1px solid var(--color-danger,#dc2626);border-left-width:4px;border-radius:10px;background:rgba(220,38,38,.07);font-size:var(--text-sm)"></div>
         <div class="bl-sel-bar" id="bl-sel-bar" hidden>
           <span id="bl-sel-count"></span>
           <button class="btn btn-primary btn-sm" id="bl-print-selected">${window.Icons.get('printer')} Print stickers for selected</button>
@@ -557,7 +559,57 @@
   /* ------------------------------------------------------------------ *
    * List + table
    * ------------------------------------------------------------------ */
+  /* ------------------------------------------------------------------ *
+   * ABNORMAL PRICES: a product falls here ONLY when its cost price is higher than its selling price (every sale makes a loss).
+   * For a product with variants, any variant with cost above its price counts. Shown through "Abnormal prices" in the Show filter,
+   * with a red notice on the normal list. The 3-dots > Edit product window fixes the prices.
+   * ------------------------------------------------------------------ */
+  function hasNegMargin(p) {
+    const bad = (cost, price) => Number(cost) > 0 && Number(cost) > Number(price) + 0.005;
+    if (p.pricingMode === 'WHOLESALE_FIRST' && !(Number(p.sellingPrice) > 0)) return false; // wholesale-only: no retail price to compare
+    if (p.hasVariants && Array.isArray(p.variants) && p.variants.length) {
+      return p.variants.some((v) => bad(Number(v.costPrice) > 0 ? v.costPrice : p.costPrice, v.sellingPrice != null && v.sellingPrice !== '' ? v.sellingPrice : p.sellingPrice));
+    }
+    return bad(p.costPrice, p.sellingPrice);
+  }
+  function abnormalItems(search, categoryId) {
+    const r = productIndex.query({ search: search || '', categoryId: categoryId || '', page: 1, limit: 1000000 });
+    if (!r) return null;
+    const loss = (p) => (p.hasVariants && p.variants && p.variants.length ? Math.max(...p.variants.map((v) => (Number(v.costPrice) > 0 ? Number(v.costPrice) : Number(p.costPrice) || 0) - Number(v.sellingPrice != null && v.sellingPrice !== '' ? v.sellingPrice : p.sellingPrice))) : Number(p.costPrice) - Number(p.sellingPrice));
+    return r.items.filter(hasNegMargin).sort((a, b) => loss(b) - loss(a));
+  }
+  function paintAbnormalBanner(inList) {
+    const el = document.getElementById('abn-banner'); if (!el) return;
+    if (!canSeeCost()) { el.hidden = true; return; }
+    const list = abnormalItems('', '');
+    if (inList) {
+      el.hidden = false;
+      el.innerHTML = `<strong>Abnormal prices.</strong> These products have a <strong>cost price higher than the selling price</strong>, so every sale of them makes a loss. Open the 3 dots &gt; Edit product and correct the cost or the selling price. <button type="button" class="btn btn-secondary btn-sm" id="abn-back" style="margin-left:8px">Show all products</button>`;
+      document.getElementById('abn-back').addEventListener('click', () => { const s = document.getElementById('status-filter'); s.value = ''; s.dispatchEvent(new Event('change')); });
+      return;
+    }
+    if (!list || !list.length) { el.hidden = true; return; }
+    el.hidden = false;
+    el.innerHTML = `<strong>${list.length} product${list.length === 1 ? ' has' : 's have'} a cost price higher than the selling price.</strong> Selling ${list.length === 1 ? 'it' : 'them'} causes a loss. <button type="button" class="btn btn-secondary btn-sm" id="abn-view" style="margin-left:8px">View abnormal prices</button>`;
+    document.getElementById('abn-view').addEventListener('click', () => { const s = document.getElementById('status-filter'); s.value = 'abnormal'; s.dispatchEvent(new Event('change')); });
+  }
+  async function renderAbnormal() {
+    const tbody = document.getElementById('products-tbody');
+    tbody.innerHTML = window.UI.skeletonRows(7, 4);
+    try { await productIndex.load(); } catch { /* use what is on the device */ }
+    const list = abnormalItems(state.search, state.categoryId);
+    if (list === null) { tbody.innerHTML = `<tr><td colspan="${canSeeCost() ? 9 : 8}">${window.UI.emptyStateHtml({ icon: 'alert', title: 'Could not load products', message: 'The product list is not ready yet. Press Refresh and try again.' })}</td></tr>`; return; }
+    const pages = Math.max(1, Math.ceil(list.length / state.limit));
+    state.page = Math.min(Math.max(1, state.page), pages);
+    const res = { items: list.slice((state.page - 1) * state.limit, state.page * state.limit), page: state.page, limit: state.limit, total: list.length, pages };
+    renderRows(res.items);
+    window.UI.renderPagination(document.getElementById('pagination'), res, (p) => { state.page = p; fetchAndRender(); });
+    window.Permissions.applyPermissionGates(contentEl, window.AppShell.getUser());
+    paintAbnormalBanner(true);
+  }
+
   async function fetchAndRender(opts) {
+    if (ON_PRODUCTS_PAGE && state.status === 'abnormal') return renderAbnormal();
     if (!ON_PRODUCTS_PAGE) { const cb = hostDone; hostDone = null; try { if (cb) cb(); } catch { /* ignore */ } return; }
     const tbody = document.getElementById('products-tbody');
     const local = !!(opts && opts.local) && state.status !== 'archived';
@@ -871,12 +923,13 @@
 
   function renderRows(items) {
     const tbody = document.getElementById('products-tbody');
+    if (state.status !== 'abnormal') setTimeout(() => paintAbnormalBanner(false), 0);
 
     if (!items.length) {
       tbody.innerHTML = `<tr><td colspan="${canSeeCost() ? 9 : 8}">${window.UI.emptyStateHtml({
         icon: 'products',
-        title: state.search || state.categoryId ? 'No products match your filters' : 'No products yet',
-        message: state.search || state.categoryId ? '' : 'Add your first product to start building your catalog.',
+        title: state.status === 'abnormal' ? 'No abnormal prices' : (state.search || state.categoryId ? 'No products match your filters' : 'No products yet'),
+        message: state.status === 'abnormal' ? 'Every product sells above its cost price.' : (state.search || state.categoryId ? '' : 'Add your first product to start building your catalog.'),
       })}</td></tr>`;
       return;
     }
