@@ -24,7 +24,7 @@
     NO_SENDER_ID: 'No Sender ID is available yet. Apply for your own in the Sender ID tab or contact support.',
     ALERTS_PAUSED: 'SMS alerts are temporarily paused by the platform. They will resume automatically.',
   };
-  const PURPOSE = { READY: 'Ready for collection', READY_REMINDER: 'Not collected', SERVICE_DUE: 'Service due', SERVICE_OVERDUE: 'Service overdue', WARRANTY_EXPIRING: 'Warranty ending', INSURANCE_EXPIRING: 'Insurance ending', LAYAWAY_DUE: 'Layaway due', LAYAWAY_OVERDUE: 'Layaway overdue', EXPIRY_DIGEST: 'Expiry text', LOW_STOCK_DIGEST: 'Low stock text', OWNER_TEST: 'Test text' };
+  const PURPOSE = { READY: 'Ready for collection', READY_REMINDER: 'Not collected', SERVICE_DUE: 'Service due', SERVICE_OVERDUE: 'Service overdue', WARRANTY_EXPIRING: 'Warranty ending', INSURANCE_EXPIRING: 'Insurance ending', LAYAWAY_DUE: 'Layaway due', LAYAWAY_OVERDUE: 'Layaway overdue', EXPIRY_DIGEST: 'Expiry text', LOW_STOCK_DIGEST: 'Low stock text', SUSPICIOUS_STOCK_DIGEST: 'Suspicious stock text', ABNORMAL_PRICE_DIGEST: 'Abnormal price text', OWNER_TEST: 'Test text' };
 
   /* --------------------------- what exists, and who it applies to --------------------------- */
   // Text alerts. `fields` drive both the form and the save payload. `tpl` fields get a live preview.
@@ -36,6 +36,20 @@
         { name: 'frequency', type: 'select', label: 'How often', options: [['weekly', 'Weekly summary (cheapest)'], ['daily', 'Every day something is low']] },
         { name: 'includeOutOfStock', type: 'check', label: 'Include products that are out of stock' },
         { name: 'template', type: 'tpl', kind: 'lowStockDigest', label: 'Message' },
+      ] },
+    { group: 'owner', key: 'suspiciousStock', title: 'Suspicious stock text to you', show: () => true,
+      desc: 'A text to the owner when a product has negative stock or far too much stock.',
+      hint: 'Placeholders: {shop} {count} {max} {items}',
+      fields: [
+        { name: 'frequency', type: 'select', label: 'How often', options: [['daily', 'Every day something is wrong'], ['weekly', 'Weekly summary (cheapest)']] },
+        { name: 'template', type: 'tpl', kind: 'suspiciousStock', label: 'Message' },
+      ] },
+    { group: 'owner', key: 'abnormalPrice', title: 'Abnormal price text to you', show: () => true,
+      desc: 'A text to the owner when a product has its cost above the selling price, a zero price, or a very high markup.',
+      hint: 'Placeholders: {shop} {count} {items}',
+      fields: [
+        { name: 'frequency', type: 'select', label: 'How often', options: [['daily', 'Every day something is wrong'], ['weekly', 'Weekly summary (cheapest)']] },
+        { name: 'template', type: 'tpl', kind: 'abnormalPrice', label: 'Message' },
       ] },
     { group: 'owner', key: 'expiryDigest', title: 'Expiry text to you', show: () => feat('expiryTracking', 'batchTracking'),
       desc: 'A short text to the owner when stock is expired or about to expire.',
@@ -185,7 +199,7 @@
   function render() {
     const host = document.getElementById('al-root');
     if (S.loadError && !S.prefs && !S.sms) { host.innerHTML = `<div class="card"><div class="card-body">${esc(S.loadError)}</div></div>`; return; }
-    const p = S.prefs || { lowStockNotify: true, outOfStockNotify: true, expiry: { criticalDays: 30, warningDays: 90, notifyEnabled: true } };
+    const p = S.prefs || { lowStockNotify: true, outOfStockNotify: true, suspiciousStockNotify: true, suspiciousStockMax: 10000, abnormalPriceNotify: true, abnormalMarkupTimes: 10, expiry: { criticalDays: 30, warningDays: 90, notifyEnabled: true } };
     const expOn = feat('expiryTracking', 'batchTracking');
     const sms = S.sms;
     const ownerSms = sms ? SMS_ITEMS.filter((i) => i.group === 'owner' && i.show()) : [];
@@ -211,6 +225,15 @@
       <div class="card"><div class="card-body" style="padding-top:0;padding-bottom:0">
         ${itemHtml({ id: 'lowStockNotify', title: 'Low stock', desc: 'Notify owners and managers when a product runs low.', cost: 'free', enabled: p.lowStockNotify })}
         ${itemHtml({ id: 'outOfStockNotify', title: 'Out of stock', desc: 'Notify owners and managers when a product runs out.', cost: 'free', enabled: p.outOfStockNotify })}
+        ${itemHtml({
+          id: 'suspiciousStockNotify', title: 'Suspicious stock', desc: 'Notify owners and managers when a product has negative stock or more stock than the limit below.', cost: 'free', enabled: p.suspiciousStockNotify,
+          body: `<div class="field"><label>Flag stock above (units)</label><input class="input" type="number" min="1" max="100000000" name="suspiciousStockMax" value="${esc(p.suspiciousStockMax)}" style="max-width:180px" ${S.editable ? '' : 'disabled'} /></div>`,
+        })}
+        ${itemHtml({
+          id: 'abnormalPriceNotify', title: 'Abnormal prices', desc: 'Notify owners and managers when a product has its cost above the selling price, a zero selling price, or a very high markup.', cost: 'free', enabled: p.abnormalPriceNotify,
+          body: `<div class="field"><label>Flag a selling price more than this many times the cost</label><input class="input" type="number" min="2" max="1000" name="abnormalMarkupTimes" value="${esc(p.abnormalMarkupTimes)}" style="max-width:140px" ${S.editable ? '' : 'disabled'} /></div>`,
+        })}
+        ${S.editable ? '<div style="padding:var(--space-3) 0"><button type="button" class="btn btn-secondary btn-sm" data-action="run-watch">Check products now</button> <span class="text-xs text-muted">Checks stock and prices with your saved settings. These checks also run automatically every few hours.</span></div>' : ''}
         ${expOn ? itemHtml({
           id: 'expiryNotify', title: 'Expiry watch (every morning)', desc: 'A daily summary of stock that is expired or about to expire.', cost: 'free', enabled: p.expiry.notifyEnabled,
           body: `<div class="form-row"><div class="field"><label>Red alert: expires within (days)</label><input class="input" type="number" min="1" max="365" name="expiry.criticalDays" value="${esc(p.expiry.criticalDays)}" style="max-width:140px" ${S.editable ? '' : 'disabled'} /></div>
@@ -291,6 +314,7 @@
     host.querySelector('[data-action="run-expiry"]')?.addEventListener('click', (e) => runExpiry(e.currentTarget));
     host.querySelector('[data-action="send-lowstock"]')?.addEventListener('click', (e) => sendLowStock(e.currentTarget));
     host.querySelector('[data-action="send-test"]')?.addEventListener('click', (e) => sendTest(e.currentTarget));
+    host.querySelector('[data-action="run-watch"]')?.addEventListener('click', (e) => runWatch(e.currentTarget));
     host.querySelectorAll('[data-goto]').forEach((x) => x.addEventListener('click', () => S.goto(x.dataset.goto)));
   }
 
@@ -343,7 +367,12 @@
       const prefs = {
         lowStockNotify: val(form, 'lowStockNotify.enabled').checked,
         outOfStockNotify: val(form, 'outOfStockNotify.enabled').checked,
+        suspiciousStockNotify: val(form, 'suspiciousStockNotify.enabled').checked,
+        abnormalPriceNotify: val(form, 'abnormalPriceNotify.enabled').checked,
       };
+      const stockMax = num(val(form, 'suspiciousStockMax')); const markup = num(val(form, 'abnormalMarkupTimes'));
+      if (stockMax !== undefined) prefs.suspiciousStockMax = stockMax;
+      if (markup !== undefined) prefs.abnormalMarkupTimes = markup;
       if (val(form, 'expiryNotify.enabled')) {
         prefs.expiry = { notifyEnabled: val(form, 'expiryNotify.enabled').checked };
         const c = num(val(form, 'expiry.criticalDays')); const w = num(val(form, 'expiry.warningDays'));
@@ -391,6 +420,23 @@
       else if (r.reason === 'BAD_PHONE' || r.reason === 'NO_OWNER') window.UI.toast.error('No valid owner phone number found. Update the owner phone in Employees.');
       else window.UI.toast.warning('No text was sent. Please try again.');
       if (r.queued) refreshRecent();
+    } catch (e) { window.UI.toast.error(e.message); } finally { window.UI.setButtonLoading(btn, false); }
+  }
+
+  async function runWatch(btn) {
+    window.UI.setButtonLoading(btn, true, 'Checking…');
+    try {
+      const { data } = await window.Api.post('/alert-prefs/product-watch/run', {});
+      const s = data.stock || {}; const p = data.price || {};
+      const parts = [];
+      parts.push(s.count ? `${s.count} product${s.count === 1 ? '' : 's'} with suspicious stock (${s.negative || 0} below zero, ${s.tooHigh || 0} too high)` : 'no suspicious stock');
+      parts.push(p.count ? `${p.count} with abnormal prices` : 'no abnormal prices');
+      const texts = [s.sms, p.sms].filter(Boolean);
+      const sent = texts.reduce((n, t) => n + (t.queued || 0), 0);
+      const noCredits = texts.some((t) => t.reason === 'NO_CREDITS');
+      const msg = `Found ${parts.join(' and ')}.${sent ? ' A text is on its way to you.' : noCredits ? ' No text sent: you have no SMS credits.' : ''}`;
+      if (s.count || p.count) window.UI.toast.warning(msg); else window.UI.toast.success(msg);
+      refreshRecent();
     } catch (e) { window.UI.toast.error(e.message); } finally { window.UI.setButtonLoading(btn, false); }
   }
 

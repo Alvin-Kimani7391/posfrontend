@@ -81,7 +81,7 @@
   }
 
   /* ------------------------------ overview ------------------------------ */
-  const ALERT_KEYS = ['ready', 'readyReminder', 'serviceDue', 'warrantyExpiring', 'insuranceExpiring', 'layawayDue', 'lowStockDigest', 'expiryDigest'];
+  const ALERT_KEYS = ['ready', 'readyReminder', 'serviceDue', 'warrantyExpiring', 'insuranceExpiring', 'layawayDue', 'lowStockDigest', 'expiryDigest', 'suspiciousStock', 'abnormalPrice'];
   const alertsOn = () => (S.alerts && S.alerts.settings ? ALERT_KEYS.filter((k) => S.alerts.settings[k] && S.alerts.settings[k].enabled).length : 0);
   function alertsCard(d, sids) {
     if (!can.alerts) return '';

@@ -141,31 +141,48 @@
     }
     async function fetchPage(page, limit) { const res = await window.Api.get('/reports/sales/all', query(page, limit)); return res && res.data !== undefined ? res.data : res; }
 
-    /* Negative-profit filter: the server cannot filter by profit, so every sale of the chosen dates/filters is loaded (up to 10,000,
-       200 at a time), only the ones with negative profit are kept, and paging happens here. Reused for 60 s while paging. */
+    /* Negative-profit filter: the server cannot filter by profit, so the sales of the chosen dates/filters are loaded (200 per request,
+       up to 10,000) SIX PAGES AT A TIME, only negative-profit sales are kept, and paging happens here. The first loss-making sales
+       show as soon as the first page arrives and the list grows while the rest loads. The finished result is reused for 5 minutes
+       (paging, sorting rows, opening and closing the filter never reload it). */
     let lossCache = null;
-    async function lossPage() {
-      const key = JSON.stringify(query(1, 200));
-      if (!lossCache || lossCache.key !== key || Date.now() - lossCache.at > 60000) {
-        let all = [], page = 1, pages = 1, first = null;
-        do { const d = await fetchPage(page, 200); if (!first) first = d; all = all.concat(d.items || []); pages = d.pages || 1; page += 1; } while (page <= pages && page <= 50);
-        lossCache = { key, at: Date.now(), all, canProfit: !!(first && first.summary && first.summary.estimatedProfit !== undefined), capped: pages > 50 };
-      }
-      if (!lossCache.canProfit) return { items: [], total: 0, page: 1, pages: 1, _noProfit: true };
-      const rows = lossCache.all.filter(isLoss);
-      const sum = (k) => rows.reduce((a, s) => a + (Number(s[k]) || 0), 0);
+    function lossBuild(all, canP, extra) {
+      if (!canP) return { items: [], total: 0, page: 1, pages: 1, _noProfit: true };
+      const rows = all.filter(isLoss);
+      const sum = (k) => rows.reduce((a, x) => a + (Number(x[k]) || 0), 0);
       const total = rows.length; const pages = Math.max(1, Math.ceil(total / S.limit));
       S.page = Math.min(Math.max(1, S.page), pages);
       return {
-        items: rows.slice((S.page - 1) * S.limit, S.page * S.limit), total, page: S.page, pages, _capped: lossCache.capped,
+        items: rows.slice((S.page - 1) * S.limit, S.page * S.limit), total, page: S.page, pages, ...extra,
         summary: { sales: total, completed: total, cancelled: 0, revenue: sum('total'), average: total ? sum('total') / total : 0, paid: sum('amountPaid'), owed: sum('balance'), discount: sum('discount'), tax: sum('tax'), cancelledValue: 0, estimatedProfit: sum('profit') },
       };
+    }
+    async function lossPage(alive2, onPartial) {
+      const key = JSON.stringify(query(1, 200));
+      if (lossCache && lossCache.key === key && Date.now() - lossCache.at < 300000) return lossBuild(lossCache.all, lossCache.canProfit, { _capped: lossCache.capped });
+      const first = await fetchPage(1, 200);
+      const canP = !!(first && first.summary && first.summary.estimatedProfit !== undefined);
+      const pages = Math.min(first.pages || 1, 50);
+      let all = [...(first.items || [])];
+      if (canP && onPartial && pages > 1) onPartial(lossBuild(all, canP, { _progress: `Checked 1 of ${pages} pages…` }));
+      for (let p = 2; p <= pages && canP; p += 6) {
+        if (!alive2()) return null; // the cashier changed the filters: stop
+        const wave = [];
+        for (let k = p; k < p + 6 && k <= pages; k += 1) wave.push(fetchPage(k, 200).then((d) => d.items || []));
+        (await Promise.all(wave)).forEach((a) => { all = all.concat(a); });
+        if (onPartial && p + 6 <= pages) onPartial(lossBuild(all, canP, { _progress: `Checked ${Math.min(p + 5, pages)} of ${pages} pages…` }));
+      }
+      lossCache = { key, at: Date.now(), all, canProfit: canP, capped: (first.pages || 1) > 50 };
+      return lossBuild(all, canP, { _capped: lossCache.capped });
     }
 
     async function run() {
       if (!alive || !host.isConnected) return;
       const my = ++token; $('#as-res').innerHTML = '<div class="card"><div class="skeleton" style="height:260px;margin:16px"></div></div>';
-      let d; try { d = S.f.loss ? await lossPage() : await fetchPage(S.page, S.limit); } catch (e) { if (my === token) { $('#as-kp').innerHTML = ''; $('#as-res').innerHTML = `<div class="card">${window.UI.emptyStateHtml({ icon: 'alert', title: 'Could not load sales', message: e.message || 'Try again.' })}</div>`; } return; }
+      let d; try {
+        d = S.f.loss ? await lossPage(() => my === token && alive, (part) => { if (my !== token || !alive) return; if (part.summary) kpis(part.summary); table(part); $('#as-res').insertAdjacentHTML('afterbegin', `<div class="text-sm text-muted" style="padding:6px 2px">${esc(part._progress || '')} <b>${n0(part.total)}</b> loss-making sale${part.total === 1 ? '' : 's'} found so far.</div>`); }) : await fetchPage(S.page, S.limit);
+        if (d === null) return;
+      } catch (e) { if (my === token) { $('#as-kp').innerHTML = ''; $('#as-res').innerHTML = `<div class="card">${window.UI.emptyStateHtml({ icon: 'alert', title: 'Could not load sales', message: e.message || 'Try again.' })}</div>`; } return; }
       if (my !== token || !alive) return;
       if (d.summary) kpis(d.summary); else if (d._noProfit) $('#as-kp').innerHTML = '';
       if (d._capped) window.UI.toast.info('Only the most recent 10,000 sales were checked. Choose a shorter date range to be sure none is missed.');
