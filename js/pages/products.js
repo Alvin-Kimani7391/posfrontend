@@ -63,6 +63,15 @@
     populateCategoryFilter();
     bindToolbar();
     bindAlwaysOnScanner();
+    // Opened from a notification / link: products.html?search=<name> shows just that product.
+    try {
+      const wanted = new URLSearchParams(window.location.search).get('search');
+      if (wanted) {
+        state.search = wanted.trim();
+        const box = document.getElementById('search-input');
+        if (box) { box.value = state.search; if (box._syncClear) box._syncClear(); }
+      }
+    } catch { /* ignore */ }
     await fetchAndRender();
     // When the browser is idle, get the sticker data ready so the dialogs open instantly.
     const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 1200));

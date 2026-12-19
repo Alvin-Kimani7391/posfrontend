@@ -246,7 +246,7 @@
   const HIDDEN_KEYS = new Set([
     'sales', 'denominations', 'notes',
     'shortageId', 'shiftId', 'cashierId', 'customerId', 'saleId', 'registerId', 'productId', 'variantId',
-    'fromBranchId', 'toBranchId', 'externalTransactionId',
+    'fromBranchId', 'toBranchId', 'externalTransactionId', 'supplierId', 'signature', 'link',
   ]);
 
   const humanize = (k) => LABELS[k] || k.replace(/([A-Z])/g, ' $1').replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
@@ -348,10 +348,166 @@
     return `<div class="notif-detail-box">${entries.map(([k, v]) => row(humanize(k), formatValue(k, v))).join('')}</div>`;
   }
 
+
+  /* ------------------------------------------------------------------ *
+   * Product alerts + cash-paid-for-purchase: stat tiles + product table
+   * ------------------------------------------------------------------ */
+  const WIDE_TYPES = new Set(['SUSPICIOUS_STOCK', 'ABNORMAL_PRICE', 'COST_ABOVE_PRICE', 'CASH_PURCHASE_PAYMENT']);
+  const WATCH_KEYS = ['items', 'max', 'negative', 'tooHigh', 'markup', 'currency', 'changedBy', 'action', 'link', 'signature',
+    'paymentNumber', 'amount', 'method', 'reference', 'supplierId', 'supplierName', 'purchases', 'paidBy'];
+  const qty = (n) => Number(n).toLocaleString('en-KE', { maximumFractionDigits: 3 });
+  const signedMoney = (c) => `${c > 0 ? '+' : c < 0 ? '−' : ''}${moneyC(Math.abs(c))}`;
+
+  function statTiles(tiles) {
+    return `<div class="nw-stats">${tiles.filter(Boolean).map((t) => `
+      <div class="nw-stat nw-stat-${t.tone || 'neutral'}">
+        <div class="nw-stat-value">${t.value}</div>
+        <div class="nw-stat-label">${esc(t.label)}</div>
+      </div>`).join('')}</div>`;
+  }
+
+  const pill = (text, tone) => `<span class="nw-pill nw-pill-${tone}">${esc(text)}</span>`;
+
+  /** Where a product in an alert opens: stock problems -> its stock in Inventory, price problems -> it in Products. */
+  const q = encodeURIComponent;
+  const stockHref = (i) => (i.productId ? `inventory.html?productId=${q(i.productId)}&search=${q(i.name || '')}` : 'inventory.html');
+  const productHref = (i) => `products.html?search=${q(i.name || '')}`;
+
+  function productCell(i, href) {
+    const name = esc(i.name || '—');
+    return `<div class="nw-prod-name">${href ? `<a class="nw-prod-link" href="${esc(href)}" title="Open ${name}">${name}</a>` : name}</div>${i.variantName ? `<div class="nw-prod-sub">${esc(i.variantName)}</div>` : ''}`;
+  }
+
+  /** Buttons in the footer of the detail window that open the page where the problem can be fixed. */
+  function alertLinks(n) {
+    const d = n.data || {};
+    const safe = (l) => (/^[a-z0-9-]+\.html$/i.test(String(l || '')) ? l : '');
+    const map = {
+      SUSPICIOUS_STOCK: [['Open Inventory', safe(d.link) || 'inventory.html']],
+      ABNORMAL_PRICE: [['Open Products', safe(d.link) || 'products.html']],
+      COST_ABOVE_PRICE: [['Open Products', 'products.html']],
+      CASH_PURCHASE_PAYMENT: [['Open Purchases', 'purchases.html']],
+    };
+    return (map[n.type] || []).map(([label, href]) => `<a class="btn btn-primary" href="${esc(href)}">${esc(label)}</a>`).join('');
+  }
+
+  function stockAlertHtml(d) {
+    const items = Array.isArray(d.items) ? d.items : [];
+    if (!items.length) return '';
+    const total = (Number(d.negative) || 0) + (Number(d.tooHigh) || 0);
+    return `
+      ${statTiles([
+        { value: Number(d.negative) || 0, label: 'Below zero', tone: d.negative ? 'danger' : 'neutral' },
+        { value: Number(d.tooHigh) || 0, label: `Above ${qty(d.max || 10000)}`, tone: d.tooHigh ? 'warning' : 'neutral' },
+        { value: total || items.length, label: 'Products to check', tone: 'neutral' },
+      ])}
+      <div class="notif-detail-title">Products with suspicious stock</div>
+      <div class="nw-table-wrap">
+        <table class="nw-table">
+          <thead><tr><th>Product</th><th>Where</th><th class="num">Stock</th><th>Issue</th></tr></thead>
+          <tbody>${items.map((i) => `
+            <tr>
+              <td>${productCell(i, stockHref(i))}</td>
+              <td>${i.where === 'warehouse' ? 'Warehouse' : 'Shop'}</td>
+              <td class="num ${i.reason === 'NEGATIVE' ? 'nw-neg' : 'nw-high'}">${esc(qty(i.quantity))}</td>
+              <td>${i.reason === 'NEGATIVE' ? pill('Below zero', 'danger') : pill('Too high', 'warning')}</td>
+            </tr>`).join('')}</tbody>
+        </table>
+      </div>
+      ${total > items.length ? `<p class="text-xs text-muted" style="margin-top:var(--space-2)">Showing the first ${items.length} of ${total}. Open Inventory to see the rest.</p>` : ''}`;
+  }
+
+  const PRICE_ISSUE = {
+    COST_ABOVE: ['Selling below cost', 'danger'],
+    ZERO_PRICE: ['Zero price', 'danger'],
+    HIGH_MARKUP: ['Very high markup', 'warning'],
+  };
+
+  /** Shared by ABNORMAL_PRICE (has a reason per item) and COST_ABOVE_PRICE (every item is selling below cost). */
+  function priceTableHtml(items, title, fixedReason) {
+    return `
+      <div class="notif-detail-title">${esc(title)}</div>
+      <div class="nw-table-wrap">
+        <table class="nw-table">
+          <thead><tr><th>Product</th><th class="num">Cost</th><th class="num">Selling</th><th class="num">Per unit</th><th>Issue</th></tr></thead>
+          <tbody>${items.map((i) => {
+            const reason = fixedReason || i.reason;
+            const gap = (Number(i.sellingPrice) || 0) - (Number(i.costPrice) || 0);
+            const times = Number(i.costPrice) > 0 ? `${(Number(i.sellingPrice) / Number(i.costPrice)).toFixed(1)}× cost` : '';
+            const [label, tone] = PRICE_ISSUE[reason] || ['Check price', 'warning'];
+            return `
+            <tr>
+              <td>${productCell(i, productHref(i))}</td>
+              <td class="num">${moneyC(i.costPrice)}</td>
+              <td class="num">${moneyC(i.sellingPrice)}</td>
+              <td class="num ${gap < 0 ? 'nw-neg' : ''}">${reason === 'HIGH_MARKUP' ? esc(times) : esc(signedMoney(gap))}</td>
+              <td>${pill(label, tone)}</td>
+            </tr>`;
+          }).join('')}</tbody>
+        </table>
+      </div>`;
+  }
+
+  function priceAlertHtml(d) {
+    const items = Array.isArray(d.items) ? d.items : [];
+    if (!items.length) return '';
+    const count = (r) => items.filter((i) => i.reason === r).length;
+    return `
+      ${statTiles([
+        { value: count('COST_ABOVE'), label: 'Selling below cost', tone: count('COST_ABOVE') ? 'danger' : 'neutral' },
+        { value: count('ZERO_PRICE'), label: 'Zero price', tone: count('ZERO_PRICE') ? 'danger' : 'neutral' },
+        { value: count('HIGH_MARKUP'), label: `Over ${qty(d.markup || 10)}× cost`, tone: count('HIGH_MARKUP') ? 'warning' : 'neutral' },
+      ])}
+      ${priceTableHtml(items, 'Products with abnormal prices')}`;
+  }
+
+  function costAboveHtml(d) {
+    const items = Array.isArray(d.items) ? d.items : [];
+    if (!items.length) return '';
+    const worst = items.reduce((m, i) => Math.min(m, (Number(i.sellingPrice) || 0) - (Number(i.costPrice) || 0)), 0);
+    return `
+      ${statTiles([
+        { value: items.length, label: items.length === 1 ? 'Product' : 'Products', tone: 'danger' },
+        { value: moneyC(Math.abs(worst)), label: 'Biggest loss per unit', tone: 'danger' },
+        d.changedBy ? { value: esc(d.changedBy), label: d.action === 'created' ? 'Created by' : 'Edited by', tone: 'neutral' } : null,
+      ])}
+      ${priceTableHtml(items, 'Products selling below cost', 'COST_ABOVE')}`;
+  }
+
+  function cashPurchaseHtml(d) {
+    if (d.amount === undefined) return '';
+    const purchases = Array.isArray(d.purchases) ? d.purchases : [];
+    return `
+      <div class="nw-hero">
+        <div class="nw-hero-label">Cash taken from the cash box</div>
+        <div class="nw-hero-value">${moneyC(d.amount)}</div>
+        ${d.supplierName ? `<div class="nw-hero-sub">paid to ${esc(d.supplierName)}</div>` : ''}
+      </div>
+      <div class="notif-detail-box">
+        ${d.paidBy ? row('Paid by', esc(d.paidBy)) : ''}
+        ${d.supplierName ? row('Supplier', esc(d.supplierName)) : ''}
+        ${d.paymentNumber ? row('Payment no.', esc(d.paymentNumber)) : ''}
+        ${d.reference ? row('Reference', esc(d.reference)) : ''}
+        ${row('Method', 'Cash (cash box)')}
+      </div>
+      ${purchases.length ? `
+        <div class="notif-detail-title">Purchases paid</div>
+        <div class="nw-chips">${purchases.map((p) => `<span class="nw-chip">${esc(p)}</span>`).join('')}</div>` : ''}`;
+  }
+
+  function productAlertHtml(n, d, used) {
+    const render = { SUSPICIOUS_STOCK: stockAlertHtml, ABNORMAL_PRICE: priceAlertHtml, COST_ABOVE_PRICE: costAboveHtml, CASH_PURCHASE_PAYMENT: cashPurchaseHtml }[n.type];
+    if (!render) return '';
+    WATCH_KEYS.forEach((k) => used.add(k));
+    return render(d);
+  }
+
   function detailBodyHtml(n) {
     const d = n.data || {};
     const used = new Set();
     let html = '';
+
+    html += productAlertHtml(n, d, used);
 
     html += cashSummaryHtml(d, used);
     html += drawerSummaryHtml(d, used);
@@ -383,7 +539,7 @@
 
     const modal = window.UI.openModal({
       title: n.title,
-      maxWidth: '640px',
+      maxWidth: WIDE_TYPES.has(n.type) ? '780px' : '640px',
       bodyHtml: `
         <div style="display:flex; align-items:center; gap:var(--space-2); margin-bottom:var(--space-3); flex-wrap:wrap">
           <span class="notif-dot notif-dot-${n.severity || meta.severity}"></span>
@@ -395,7 +551,7 @@
         ${detailBodyHtml(n)}
         ${shiftId ? '<div id="nd-payouts"><p class="text-xs text-muted" style="margin-top:var(--space-4)">Loading purchases and expenses paid from the drawer…</p></div>' : ''}
       `,
-      footerHtml: `<button class="btn btn-primary" data-action="close">Close</button>`,
+      footerHtml: `${alertLinks(n)}<button class="btn ${alertLinks(n) ? 'btn-secondary' : 'btn-primary'}" data-action="close">Close</button>`,
     });
     modal.querySelector('[data-action="close"]').addEventListener('click', window.UI.closeModal);
     if (shiftId) loadShiftPayouts(modal, shiftId);
