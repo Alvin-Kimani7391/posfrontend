@@ -474,6 +474,7 @@
               <td class="actions" style="white-space:nowrap">
                 <button type="button" class="btn btn-secondary btn-sm" data-stock-action="receive" data-pid="${esc((row.productId && row.productId._id) || row.productId)}" data-vid="${esc((row.variantId && row.variantId._id) || row.variantId || '')}" data-loc="${location}" data-requires-permission="inventory.receive">Receive</button>
                 <button type="button" class="btn btn-secondary btn-sm" data-stock-action="adjust" data-pid="${esc((row.productId && row.productId._id) || row.productId)}" data-vid="${esc((row.variantId && row.variantId._id) || row.variantId || '')}" data-loc="${location}" data-requires-permission="inventory.adjust">Adjust</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-stock-action="batches" data-pid="${esc((row.productId && row.productId._id) || row.productId)}" data-vid="${esc((row.variantId && row.variantId._id) || row.variantId || '')}" data-loc="${location}" data-requires-permission="batches.view">Batches</button>
               </td>
             </tr>
           `;
@@ -1111,10 +1112,34 @@
     } catch (err) { window.UI.toast.error(err.message || 'Could not open the product'); }
   }
 
+  /** Batch-level view of one product: only batches with stock left, remaining qty, expiry, status; totals reconcile with the aggregate. */
+  async function openBatchesModal({ pid, vid, loc }) {
+    const branchId = window.AppShell.getActiveBranchId();
+    const modal = window.UI.openModal({ title: 'Batches', maxWidth: '760px', bodyHtml: `<div id="bt-body">${window.UI.skeletonRows(1, 3)}</div>`, footerHtml: '<button class="btn btn-secondary" data-action="close">Close</button>' });
+    const body = modal.querySelector('#bt-body');
+    try {
+      const params = { branchId, productId: pid, location: loc || 'RETAIL' };
+      if (vid) params.variantId = vid;
+      const { data } = await window.Api.get('/batches/product', params);
+      const t = data.totals;
+      const dt = (d) => (d ? new Date(d).toLocaleDateString('en-KE', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '—');
+      const badge = (b) => `<span class="badge ${b.needsReconciliation || b.expired ? 'badge-danger' : b.status === 'active' ? 'badge-success' : 'badge-warning'}">${esc(b.statusLabel)}</span>`;
+      const rows = data.batches.length ? data.batches.map((b) => `<tr><td>${esc(b.batchNumber)}</td><td style="text-align:right">${b.receivedQuantity == null ? '—' : b.receivedQuantity}</td><td style="text-align:right"><strong>${b.quantity}</strong></td><td>${dt(b.expiryDate)}${b.daysLeft != null && !b.expired ? ` <span class="text-muted text-sm">(${b.daysLeft}d)</span>` : ''}</td><td>${badge(b)}${b.reconciliationNote ? `<div class="text-sm text-muted">${esc(b.reconciliationNote)}</div>` : ''}</td></tr>`).join('')
+        : '<tr><td colspan="5" class="text-muted">No batch has stock left.</td></tr>';
+      body.innerHTML = `
+        ${t.mismatch ? `<div class="alert alert-danger" style="margin-bottom:12px"><strong>Stock does not reconcile.</strong> Batches hold ${t.batched} but stock shows ${t.onHand} (${t.discrepancy}). Needs a physical count; nothing was changed automatically.</div>` : ''}
+        <div class="table-wrap"><table class="table"><thead><tr><th>Batch</th><th style="text-align:right">Received</th><th style="text-align:right">Remaining</th><th>Expiry</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <p class="text-sm" style="margin-top:12px">In batches: <strong>${t.batched}</strong> &nbsp;·&nbsp; Stock on hand: <strong>${t.onHand}</strong>${t.unbatched > 0 ? ` &nbsp;·&nbsp; Without a batch: <strong>${t.unbatched}</strong>` : ''}</p>`;
+    } catch (err) {
+      body.innerHTML = `<p class="text-danger">${esc(err.message || 'Could not load batches')}</p>`;
+    }
+  }
+
   /** Receive / Adjust straight from a stock row: the product (and variant) is already chosen. */
   async function openStockAction(btn) {
     const { stockAction, pid, vid, loc } = btn.dataset;
     if (btn.disabled) return;
+    if (stockAction === 'batches') return openBatchesModal({ pid, vid, loc });
     btn.disabled = true;
     try {
       if (ioActive()) {
@@ -1439,6 +1464,18 @@
               <option value="LOST">Lost / stolen</option>
             </select>
           </div>
+          <div class="field" id="adj-batch-field" style="display:none">
+            <label id="adj-batch-label">Batch</label>
+            <select class="select" name="batchId"></select>
+            <div id="adj-newbatch" style="display:none;margin-top:var(--space-2)">
+              <div class="form-row">
+                <div class="field"><label>New batch number</label><input class="input" name="newBatchNumber" maxlength="64" autocomplete="off" /></div>
+                <div class="field"><label id="adj-exp-label">Expiry date</label><input class="input" name="newExpiryDate" type="date" /></div>
+              </div>
+              <div class="field"><label>Manufacturing date (optional)</label><input class="input" name="newMfgDate" type="date" /></div>
+            </div>
+            <span class="field-hint" id="adj-batch-hint"></span>
+          </div>
           <div class="form-row">
             <div class="field"><label id="adj-qty-label">Quantity to add</label><input class="input" name="quantity" type="number" min="1" step="1" inputmode="numeric" autocomplete="off" required /></div>
             <div class="field"><label id="adj-new-label">New stock (calculated)</label><input class="input" id="adj-new" type="text" readonly tabindex="-1" placeholder="—" style="font-weight:700" /></div>
@@ -1465,6 +1502,90 @@
     let adjMode = 'delta'; // 'delta' = add / remove units,  'count' = type what is really on the shelf; the system works out the difference
     const typeField = modal.querySelector('#adj-type-field');
     const reasonEl = form.querySelector('[name="reason"]');
+
+    /* ---- batch-tracked products: every adjustment names ONE batch; the server moves that batch and the total together ---- */
+    const OUT_TYPES = ['ADJUSTMENT_OUT', 'DAMAGE', 'EXPIRED', 'LOST'];
+    const batchWrap = modal.querySelector('#adj-batch-field');
+    const batchSel = form.querySelector('[name="batchId"]');
+    const newBatchBox = modal.querySelector('#adj-newbatch');
+    const batchHint = modal.querySelector('#adj-batch-hint');
+    let batches = []; let batchState = ''; let batchSeq = 0; let batchKey = '';
+    const isTracked = () => !!(selected && (selected.product.trackBatch || selected.product.trackExpiry));
+    const isExpiredBatch = (b) => !!b.expiryDate && new Date(b.expiryDate) < new Date(new Date().toISOString().slice(0, 10));
+    const batchLabel = (b) => `${b.batchNumber} · ${b.quantity} in stock${b.expiryDate ? ` · expires ${String(b.expiryDate).slice(0, 10)}` : ''}${isExpiredBatch(b) ? ' · EXPIRED' : ''}`;
+    const selectedBatch = () => batches.find((b) => b._id === batchSel.value) || null;
+
+    function syncBatchUI(force) {
+      if (!isTracked()) { batchWrap.style.display = 'none'; return; }
+      batchWrap.style.display = '';
+      const out = OUT_TYPES.includes(recalc().type);
+      const key = `${out}|${batches.length}|${batchState}`;
+      if (!force && key === batchKey) { newBatchBox.style.display = (!out && batchSel.value === '__new') ? '' : 'none'; return; }
+      batchKey = key;
+      const prev = batchSel.value;
+      const esc = window.UI.escapeHtml;
+      const list = out ? batches.filter((b) => b.quantity > 0) : batches.filter((b) => !isExpiredBatch(b));
+      batchSel.innerHTML = `<option value="">Select a batch…</option>${list.map((b) => `<option value="${esc(b._id)}">${esc(batchLabel(b))}</option>`).join('')}`
+        + (out ? '<option value="__none">No batch (older stock that was never put in a batch)</option>' : '<option value="__new">New batch…</option>');
+      if ([...batchSel.options].some((o) => o.value === prev)) batchSel.value = prev;
+      modal.querySelector('#adj-batch-label').textContent = out ? 'Remove from which batch?' : 'Add to which batch?';
+      modal.querySelector('#adj-exp-label').textContent = selected.product.trackExpiry ? 'Expiry date (required)' : 'Expiry date (optional)';
+      newBatchBox.style.display = (!out && batchSel.value === '__new') ? '' : 'none';
+      batchHint.style.color = '';
+      if (batchState === 'error') { batchHint.style.color = '#b3140a'; batchHint.textContent = 'Could not load the batches for this product. Check your connection and re-select the product.'; }
+      else if (batchState === 'cached') batchHint.textContent = 'Offline: this is the batch list saved on this till. The server re-checks the batch when the adjustment uploads, and rejects it (never moves it to another batch) if it cannot be applied.';
+      else batchHint.textContent = out ? 'Stock is taken only from the batch you choose, never from another one.' : 'Choose the batch the stock belongs to, or create a new one.';
+    }
+
+    const cacheKey = () => `adjBatches:${branchId}:${selected.product._id}:${selected.variant ? selected.variant._id : ''}:${pool()}`;
+    async function loadBatches() {
+      batches = []; batchState = ''; batchKey = '';
+      if (!isTracked()) { syncBatchUI(true); return; }
+      const my = ++batchSeq;
+      const vid = selected.variant ? String(selected.variant._id) : '';
+      if (!ioActive()) {
+        try {
+          const { data } = await window.Api.get('/batches', { branchId, productId: selected.product._id, status: 'active', location: pool(), limit: 100 }, { fresh: true });
+          if (my !== batchSeq) return;
+          batches = (data.items || []).filter((b) => String(b.variantId || '') === vid);
+          batchState = 'ok';
+          try { localStorage.setItem(cacheKey(), JSON.stringify(batches)); } catch { /* cache is optional */ }
+        } catch { if (my !== batchSeq) return; batchState = 'error'; }
+      }
+      if (batchState !== 'ok') { // offline (or the request failed): the list this till saved the last time it was online
+        try { const c = JSON.parse(localStorage.getItem(cacheKey()) || 'null'); if (Array.isArray(c)) { batches = c; batchState = 'cached'; } } catch { /* none */ }
+        if (!batchState) batchState = 'error';
+      }
+      syncBatchUI(true);
+    }
+
+    /** The batch part of the request, or { error }. Checked here for fast feedback; the server enforces the same rules. */
+    function batchFields(type, qty) {
+      if (!isTracked()) return {};
+      if (batchState !== 'ok' && batchState !== 'cached') return { error: ioActive() ? 'No batch list is saved on this till for this product. Open this product once while online to adjust it offline.' : 'The batches have not loaded. Re-select the product and try again.' };
+      const v = batchSel.value;
+      if (OUT_TYPES.includes(type)) {
+        if (!v) return { error: 'Select the batch to remove the stock from' };
+        if (v === '__none') return { fields: { unbatched: true }, note: 'Stock without a batch.' };
+        const b = selectedBatch();
+        if (!b) return { error: 'That batch is not available. Select another.' };
+        if (qty > b.quantity) return { error: `Batch ${b.batchNumber} only has ${b.quantity} unit(s). You cannot remove ${qty} from it.` };
+        return { fields: { batchId: b._id }, note: `Batch ${b.batchNumber}: ${b.quantity} → ${Math.round((b.quantity - qty) * 1000) / 1000}.` };
+      }
+      if (!v) return { error: 'Select the batch to add the stock to, or choose "New batch…"' };
+      if (v === '__new') {
+        const num = String(form.querySelector('[name="newBatchNumber"]').value || '').trim();
+        const exp = form.querySelector('[name="newExpiryDate"]').value;
+        const mfg = form.querySelector('[name="newMfgDate"]').value;
+        if (!num) return { error: 'Enter the batch number for the new batch' };
+        if (selected.product.trackExpiry && !exp) return { error: 'Enter the expiry date for the new batch' };
+        return { fields: { batchNumber: num, ...(exp ? { expiryDate: exp } : {}), ...(mfg ? { manufacturingDate: mfg } : {}) }, note: `New batch ${num}: 0 → ${qty}.` };
+      }
+      const b = selectedBatch();
+      if (!b) return { error: 'That batch is not available. Select another.' };
+      return { fields: { batchId: b._id }, note: `Batch ${b.batchNumber}: ${b.quantity} → ${Math.round((b.quantity + qty) * 1000) / 1000}.` };
+    }
+    batchSel.addEventListener('change', () => syncBatchUI(true));
     const LABELS = { ADJUSTMENT_IN: 'Quantity to add', ADJUSTMENT_OUT: 'Quantity to remove', DAMAGE: 'Quantity damaged', EXPIRED: 'Quantity expired', LOST: 'Quantity lost / stolen' };
     const pool = () => (wh() && locEl ? locEl.value : 'RETAIL');
     // Adjust in any size / with decimals (12.5 kg, 1/4 bag): the picker converts to the base unit.
@@ -1539,7 +1660,7 @@
         : 'Say how many to add or remove.';
       if (mode === 'count' && !reasonEl.value.trim()) reasonEl.value = 'Physical stock count';
       if (mode === 'delta' && reasonEl.value === 'Physical stock count') reasonEl.value = '';
-      qtyEl.value = ''; recalc();
+      qtyEl.value = ''; recalc(); syncBatchUI();
       setTimeout(() => qtyEl.focus(), 30);
     }
     modal.querySelector('#adj-mode').addEventListener('click', (e) => { const b = e.target.closest('[data-mode]'); if (b && b.dataset.mode !== adjMode) setMode(b.dataset.mode); });
@@ -1570,6 +1691,7 @@
       if (uk) uk.setProduct(product);
       modal.querySelector('#selected-product').innerHTML = `<span class="badge badge-info">${window.UI.escapeHtml(variant ? `${product.name} (${Object.values(variant.attributes || {}).join(', ')})` : product.name)}</span>`;
       loadCurrent();
+      loadBatches();
       setTimeout(() => qtyEl.focus(), 50);
     };
 
@@ -1577,10 +1699,10 @@
     modal.querySelector('#pick-product-btn').addEventListener('click', () => {
       pickProduct({ title: 'Select a product to adjust', onSelect: select });
     });
-    typeEl.addEventListener('change', recalc);
-    qtyEl.addEventListener('input', recalc);
+    typeEl.addEventListener('change', () => { recalc(); syncBatchUI(); });
+    qtyEl.addEventListener('input', () => { recalc(); syncBatchUI(); });
     setMode('delta'); // paints labels and the active switch
-    if (locEl) locEl.addEventListener('change', loadCurrent);
+    if (locEl) locEl.addEventListener('change', () => { loadCurrent(); loadBatches(); });
     // block characters that make no sense in a whole-number quantity (e, +, -, .)
     qtyEl.addEventListener('keydown', (e) => { if ((fracOk() ? ['e', 'E', '+', '-'] : ['e', 'E', '+', '-', '.', ',']).includes(e.key)) e.preventDefault(); });
     qtyEl.addEventListener('wheel', () => qtyEl.blur(), { passive: true });
@@ -1591,6 +1713,7 @@
     }
 
     let saving = false;
+    const requestId = (window.crypto && window.crypto.randomUUID) ? window.crypto.randomUUID() : `adj-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     saveBtn.addEventListener('click', async () => {
       if (saving) return; // a second tap while it is working does nothing
       saving = true;
@@ -1615,14 +1738,17 @@
           }
         } catch { /* the server still validates */ }
 
+        const bf = batchFields(r.type, r.qty);
+        if (bf.error) { window.UI.toast.error(bf.error); batchSel.focus(); return; }
         const up = r.type === 'ADJUSTMENT_IN';
         const name = selected.variant ? `${selected.product.name} (${Object.values(selected.variant.attributes || {}).join(', ')})` : selected.product.name;
         const message = adjMode === 'count'
           ? `${name}: you counted ${r.newStock}, the system had ${current.quantity}. ${r.qty} ${up ? 'extra will be added' : 'missing will be removed'} so the stock becomes ${r.newStock}.${r.warn ? ` ${r.warn}` : ''}`
           : `${name}: ${up ? 'add' : 'remove'} ${r.qty}. Stock changes from ${current.quantity} to ${r.newStock}.${r.warn ? ` ${r.warn}` : ''}`;
+        const batchNote = bf.note ? ` ${bf.note}` : '';
         const adjBig = up && (Number(r.qty) > BIG_QTY || (Number(r.newStock) > BIG_QTY && Number(current.quantity) <= BIG_QTY));
         if (up && (Number(r.qty) >= HARD_QTY || Number(r.newStock) >= HARD_QTY)) { window.UI.toast.error(`A stock of ${Number(r.newStock).toLocaleString()} is not possible. It looks like a barcode. Type the real quantity.`); qtyEl.focus(); return; }
-        const ok = await window.UI.confirmDialog({ title: adjBig ? 'Abnormal quantity: check before saving' : 'Confirm stock change', message: adjBig ? `WARNING: this makes the stock more than ${BIG_QTY.toLocaleString()}. A barcode typed as the quantity gives numbers like this. ${message}` : message, confirmText: adjBig ? 'Yes, it is correct' : 'Yes, save', danger: !up || adjBig });
+        const ok = await window.UI.confirmDialog({ title: adjBig ? 'Abnormal quantity: check before saving' : 'Confirm stock change', message: (adjBig ? `WARNING: this makes the stock more than ${BIG_QTY.toLocaleString()}. A barcode typed as the quantity gives numbers like this. ${message}` : message) + batchNote, confirmText: adjBig ? 'Yes, it is correct' : 'Yes, save', danger: !up || adjBig });
         if (!ok) return;
 
         const values = window.UI.serializeForm(form);
@@ -1635,10 +1761,12 @@
           unitId: adjMode === 'count' ? undefined : (uk ? uk.unitId() : undefined),
           reason: adjReason,
           location: wh() ? (values.location || 'RETAIL') : undefined,
+          clientRequestId: requestId, // the server applies one request id once, so a double tap or retry cannot adjust twice
+          ...(bf.fields || {}),
         }, () => {
           if (selected.variant) throw new Error('Variants can only be adjusted when the till is online.');
           if (pool() === 'WAREHOUSE') throw new Error('Warehouse stock can only be adjusted when the till is online.');
-          return IO().adjust({ product: selected.product, payload: { productId: selected.product._id, quantity: r.qty, adjustType: r.type, reason: adjReason } });
+          return IO().adjust({ product: selected.product, payload: { productId: selected.product._id, quantity: r.qty, adjustType: r.type, reason: adjReason, ...(bf.fields || {}) } });
         });
         if (ioActive()) window.UI.toast.info('Saved on this till. It uploads when the internet is back.');
         window.UI.toast.success(adjMode === 'count' ? `Stock corrected: ${current.quantity} → ${r.newStock} (${up ? '+' : '−'}${r.qty})` : `Stock adjusted: ${current.quantity} → ${r.newStock}`);

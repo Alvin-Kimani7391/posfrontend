@@ -247,6 +247,55 @@
     let busy = false;
     let uk = null; // unit picker (Single / pack) - same kit as Inventory receive & adjust
 
+    /* ---- batch-tracked products: an adjustment names ONE batch; the server moves that batch and the total together ---- */
+    const OUT_TYPES = ['ADJUSTMENT_OUT', 'DAMAGE', 'EXPIRED', 'LOST'];
+    const adjRequestId = (window.crypto && window.crypto.randomUUID) ? window.crypto.randomUUID() : `sf-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    let adjBatches = []; let adjBatchState = ''; let adjBatchKey = ''; // state: '' loading | ok | cached | error
+    const adjCacheKey = (branchId) => `adjBatches:${branchId}:${product._id}:${variant ? variant._id : ''}:RETAIL`; // same cache as Inventory > Adjust stock
+    const isExpiredB = (b) => !!b.expiryDate && new Date(b.expiryDate) < new Date(new Date().toISOString().slice(0, 10));
+    const adjBatchLabel = (b) => `${b.batchNumber} · ${b.quantity} in stock${b.expiryDate ? ` · expires ${String(b.expiryDate).slice(0, 10)}` : ''}${isExpiredB(b) ? ' · EXPIRED' : ''}`;
+    const pickedAdjBatch = () => { const el = $('#sf-adjbatch'); return el ? (adjBatches.find((b) => b._id === el.value) || null) : null; };
+    async function loadAdjBatches() {
+      if (!trackBatch || serial || !ab.adjust) return;
+      const branchId = window.AppShell && window.AppShell.getActiveBranchId && window.AppShell.getActiveBranchId();
+      const vid = variant ? String(variant._id) : '';
+      if (!offline) {
+        try {
+          const { data } = await window.Api.get('/batches', { branchId, productId: product._id, status: 'active', location: 'RETAIL', limit: 100 }, { fresh: true });
+          adjBatches = (data.items || []).filter((b) => String(b.variantId || '') === vid);
+          adjBatchState = 'ok';
+          try { localStorage.setItem(adjCacheKey(branchId), JSON.stringify(adjBatches)); } catch { /* cache is optional */ }
+        } catch { /* fall back to the saved list below */ }
+      }
+      if (adjBatchState !== 'ok') {
+        try { const c = JSON.parse(localStorage.getItem(adjCacheKey(branchId)) || 'null'); if (Array.isArray(c)) { adjBatches = c; adjBatchState = 'cached'; } } catch { /* none saved */ }
+        if (!adjBatchState) adjBatchState = 'error';
+      }
+      fillAdjBatch(true);
+    }
+    /** The batch part of an adjustment, or { error }. Checked here for quick feedback; the server enforces the same rules. */
+    function adjBatchFields(type, qty) {
+      if (!trackBatch) return {};
+      if (adjBatchState !== 'ok' && adjBatchState !== 'cached') return { error: adjBatchState === 'error' ? (offline ? 'No batch list is saved on this till for this product. Open it once while online to adjust it offline.' : 'The batches could not be loaded. Close this window and try again.') : 'Loading the batches, one moment…' };
+      const v = ($('#sf-adjbatch') || {}).value;
+      if (OUT_TYPES.includes(type)) {
+        if (!v) return { error: 'Select the batch to remove the stock from' };
+        if (v === '__none') return { fields: { unbatched: true } };
+        const b = pickedAdjBatch(); if (!b) return { error: 'That batch is not available. Select another.' };
+        if (qty > b.quantity) return { error: `Batch ${b.batchNumber} only has ${b.quantity} unit(s). You cannot remove ${qty} from it.` };
+        return { fields: { batchId: b._id } };
+      }
+      if (!v) return { error: 'Select the batch to add the stock to, or choose "New batch…"' };
+      if (v === '__new') {
+        const num = String(($('#sf-nb-num') || {}).value || '').trim(); const exp = ($('#sf-nb-exp') || {}).value;
+        if (!num) return { error: 'Enter the batch number for the new batch' };
+        if (trackExp && !exp) return { error: 'Enter the expiry date for the new batch' };
+        return { fields: { batchNumber: num, ...(exp ? { expiryDate: exp } : {}) } };
+      }
+      const b = pickedAdjBatch(); if (!b) return { error: 'That batch is not available. Select another.' };
+      return { fields: { batchId: b._id } };
+    }
+
     const ov = document.createElement('div');
     ov.className = 'sf-ov';
     ov.innerHTML = `
@@ -275,7 +324,7 @@
       </div>`;
     document.body.appendChild(ov);
     // A scanner must NEVER fill this window (it used to type the next product's barcode in as the stock quantity).
-    const stopScan = watchScans(ov, { include: (el) => el.id !== 'sf-batch', includeBody: true, message: 'Scanner input ignored. Finish or cancel this stock window first, then scan the next product.' });
+    const stopScan = watchScans(ov, { include: (el) => el.id !== 'sf-batch' && el.id !== 'sf-nb-num', includeBody: true, message: 'Scanner input ignored. Finish or cancel this stock window first, then scan the next product.' });
     const $ = (s) => ov.querySelector(s);
     const main = $('#sf-main'); const goBtn = $('[data-go]');
 
@@ -314,6 +363,10 @@
         <option value="EXPIRED" ${removeType === 'EXPIRED' ? 'selected' : ''}>Expired</option><option value="LOST" ${removeType === 'LOST' ? 'selected' : ''}>Lost / stolen</option></select></div>` : ''}
       <div class="sf-f"><label for="sf-qty">${mode === 'count' ? 'Counted on the shelf now' : (mode === 'add' ? 'Quantity to add' : 'Quantity to remove')}${unit ? ` <i>(${esc(unit)})</i>` : ''}<em>*</em></label>
         <input id="sf-qty" class="sf-in big" type="number" min="0" step="any" inputmode="decimal" value="${mode === 'count' ? Math.max(need, 1) : (mode === 'add' ? (short || '') : '')}" autocomplete="off"></div>
+      ${trackBatch ? `<div class="sf-f" id="sf-adjbatch-wrap"><label for="sf-adjbatch" id="sf-adjbatch-lbl">Batch <em>*</em></label><select id="sf-adjbatch" class="sf-in"></select>
+        <div id="sf-newbatch" style="display:none;margin-top:8px"><div class="sf-f"><label for="sf-nb-num">New batch number <em>*</em></label><input id="sf-nb-num" class="sf-in" maxlength="64" autocomplete="off"></div>
+        <div class="sf-f"><label for="sf-nb-exp">Expiry date ${trackExp ? '<em>*</em>' : '<i>(optional)</i>'}</label><input id="sf-nb-exp" class="sf-in" type="date"></div></div>
+        <small id="sf-adjbatch-hint" class="sf-note"></small></div>` : ''}
       <div class="sf-f"><label for="sf-reason">Reason <em>*</em></label><input id="sf-reason" class="sf-in" maxlength="200" autocomplete="off" placeholder="e.g. Stock count correction">
         <div class="sf-chips">${['Stock count correction', 'Found stock on shelf', 'Not recorded earlier', 'Damaged', 'Expired'].map((t) => `<button type="button" class="sf-chip sm" data-reason="${esc(t)}">${esc(t)}</button>`).join('')}</div></div>
       <div class="sf-after" id="sf-after"></div>`;
@@ -370,19 +423,40 @@
       });
     }
 
+    function fillAdjBatch(force) {
+      const sel = $('#sf-adjbatch'); if (!sel) return;
+      const d = delta();
+      const out = mode === 'add' ? false : mode === 'remove' ? true : !(d > 0);
+      const key = `${out}|${adjBatches.length}|${adjBatchState}`;
+      const nb = $('#sf-newbatch');
+      if (!force && key === adjBatchKey) { if (nb) nb.style.display = (!out && sel.value === '__new') ? '' : 'none'; return; }
+      adjBatchKey = key;
+      const prev = sel.value;
+      const list = out ? adjBatches.filter((b) => b.quantity > 0) : adjBatches.filter((b) => !isExpiredB(b));
+      sel.innerHTML = `<option value="">Select a batch…</option>${list.map((b) => `<option value="${esc(b._id)}">${esc(adjBatchLabel(b))}</option>`).join('')}`
+        + (out ? '<option value="__none">No batch (older stock never put in a batch)</option>' : '<option value="__new">New batch…</option>');
+      if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+      $('#sf-adjbatch-lbl').innerHTML = `${out ? 'Remove from which batch?' : 'Add to which batch?'} <em>*</em>`;
+      if (nb) nb.style.display = (!out && sel.value === '__new') ? '' : 'none';
+      const hint = $('#sf-adjbatch-hint');
+      if (hint) hint.textContent = adjBatchState === 'error' ? 'The batches could not be loaded.' : adjBatchState === 'cached' ? 'Offline: batch list saved on this till. The server re-checks it when the change uploads.' : (adjBatchState === '' ? 'Loading batches…' : (out ? 'Stock is taken only from the batch you choose.' : 'Choose the batch the stock belongs to, or create a new one.'));
+    }
+
     function paint() {
       if (serial || tab === 'none') { main.innerHTML = serial ? serialHtml() : lockedHtml(); goBtn.style.display = 'none'; return; }
       main.innerHTML = tabsHtml() + (tab === 'receive' ? receiveHtml() : adjustHtml());
       attachUnits();
       label(); refreshAfter();
       fillLastBatch();
+      if (tab === 'adjust') fillAdjBatch(true);
       main.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => { if (b.disabled || tab === b.dataset.tab) return; tab = b.dataset.tab; paint(); }));
       main.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => { mode = b.dataset.mode; paint(); }));
       main.querySelectorAll('[data-reason]').forEach((b) => b.addEventListener('click', () => { const r = $('#sf-reason'); r.value = b.dataset.reason; r.classList.remove('bad'); }));
       const t = $('#sf-type'); if (t) t.addEventListener('change', () => { removeType = t.value; });
       setTimeout(() => { const q = qtyEl(); if (q) { q.focus(); q.select(); } }, 40);
     }
-    main.addEventListener('input', refreshAfter);
+    main.addEventListener('input', () => { refreshAfter(); if (tab === 'adjust') fillAdjBatch(); });
+    main.addEventListener('change', (e) => { if (e.target && e.target.id === 'sf-adjbatch') fillAdjBatch(true); });
     if (availPromise) {
       availPromise.then((v) => { avail = Math.max(0, Number(v) || 0); }, () => { avail = 0; }).then(() => {
         loadingAvail = false; short = Math.max(0, r3(need - avail));
@@ -441,8 +515,10 @@
           if (avail + d < 0) { busy = false; goBtn.disabled = false; label(); return bad(qEl, 'You cannot remove more than the stock on hand'); }
           if (!reasonRaw) { busy = false; goBtn.disabled = false; label(); return bad(reasonEl, 'Give a reason for the adjustment'); }
           const adjustType = d > 0 ? 'ADJUSTMENT_IN' : (mode === 'remove' ? removeType : 'ADJUSTMENT_OUT');
-          if (offline) await window.Offline.stock.adjust({ productId: product._id, variantId: variant ? variant._id : undefined, quantity: Math.abs(d), adjustType, reason });
-          else await window.Api.post('/inventory/adjust', { branchId, productId: product._id, variantId: variant ? variant._id : undefined, type: adjustType, quantity: Math.abs(d), reason });
+          const bf = adjBatchFields(adjustType, Math.abs(d));
+          if (bf.error) { busy = false; goBtn.disabled = false; label(); return bad($('#sf-adjbatch'), bf.error); }
+          if (offline) await window.Offline.stock.adjust({ productId: product._id, variantId: variant ? variant._id : undefined, quantity: Math.abs(d), adjustType, reason, ...(bf.fields || {}) });
+          else await window.Api.post('/inventory/adjust', { branchId, productId: product._id, variantId: variant ? variant._id : undefined, type: adjustType, quantity: Math.abs(d), reason, clientRequestId: adjRequestId, ...(bf.fields || {}) });
           action = 'adjusted';
         }
         window.UI.toast.success(offline ? 'Saved on this till. It uploads when the internet is back.' : (action === 'received' ? 'Stock received' : 'Stock adjusted'));
@@ -455,6 +531,7 @@
     goBtn.addEventListener('click', save);
     ov.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.tagName === 'INPUT' && !busy) { e.preventDefault(); save(); } });
 
+    loadAdjBatches();
     paint();
   });
 
