@@ -1136,8 +1136,17 @@
     try {
       const params = { branchId, productId: pid, location: loc || 'RETAIL' };
       if (vid) params.variantId = vid;
-      const { data } = await window.Api.get('/batches/product', params);
+      const { data } = await window.Api.get('/batches/product', params, { fresh: true }); // fresh: an older saved answer has no received date
       const t = data.totals;
+      // The received date: from the batch itself, else (older server / saved answer) from the batch list, else the date the record was created.
+      if (data.batches.some((b) => !b.receivedAt)) {
+        try {
+          const lp = { branchId, productId: pid, limit: 100 };
+          const list = (await window.Api.get('/batches', lp, { fresh: true })).data.items || [];
+          const when = new Map(list.map((x) => [String(x._id), x.receivedAt || x.createdAt || null]));
+          data.batches.forEach((b) => { if (!b.receivedAt) b.receivedAt = when.get(String(b._id)) || b.createdAt || b.updatedAt || null; });
+        } catch { /* the date stays empty */ }
+      }
       const dt = (d) => (d ? new Date(d).toLocaleDateString('en-KE', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '—');
       const dtl = (d) => (d ? new Date(d).toLocaleDateString('en-KE', { day: 'numeric', month: 'short', year: 'numeric' }) : '—'); // a real timestamp: show it in the user's own day
       const badge = (b) => `<span class="badge ${b.needsReconciliation || b.expired ? 'badge-danger' : b.status === 'active' ? 'badge-success' : 'badge-warning'}">${esc(b.statusLabel)}</span>`;
