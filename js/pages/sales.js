@@ -2723,7 +2723,7 @@
         nameExtra += unitControlsHtml(item, i);
         if (window.BatchTill) nameExtra += window.BatchTill.tag(item, i);
         // MOQ bundle pricing: show how the line is made up (2 × KES 400 + 3 × KES 70) before the plain wording
-        const wsLabel = info.breakdown ? `wholesale ${String(info.breakdown).replace(/KES\s?/g, '').replace(/\.00\b/g, '').replace(/\s*×\s*/g, '×').replace(/\s*\+\s*/g, '+')}` : 'wholesale price'; // compact (1 × 400 + 3 × 70) so it fits the price cell; the full text is the tooltip
+        const wsLabel = info.breakdown ? `wholesale: ${String(info.breakdown).replace(/KES\s?/g, '').replace(/\.00\b/g, '')}` : 'wholesale price'; // compact (1 × 400 + 3 × 70) so it fits the price cell; the full text is the tooltip
         const wholesaleHint = info.priceType === 'WHOLESALE'
           ? wsLabel
           : (info.wholesale !== null && info.moq ? `wholesale ${info.bundleText || `${fm(info.wholesale)} from ${info.moq}`}` : '');
@@ -2733,7 +2733,7 @@
           : `@ ${fm(unit)}${priceHint ? `<small class="pz-ws" title="${esc(info.breakdown || priceHint)}">${esc(priceHint)}</small>` : ''}`;
         if (!document.getElementById('pz-ws-style')) { // the hint wraps inside the price cell: it can no longer run over the quantity box
           const st = document.createElement('style'); st.id = 'pz-ws-style';
-          st.textContent = '#pz-root .pz-price small.pz-ws{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;line-height:1.2}#pz-root .pz-tr .pz-c-price{min-width:0}'; // one line like the old hint: cut with "…" when the cell is narrow (full text in the tooltip)
+          st.textContent = '#pz-root .pz-price small.pz-ws{display:block;width:0;min-width:100%;white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.25;font-size:10.5px;margin-top:2px}#pz-root .pz-tr .pz-c-price{min-width:0;overflow:hidden}';
           document.head.appendChild(st);
         }
       }
