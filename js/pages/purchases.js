@@ -2532,7 +2532,9 @@
         const pr = planOf.get(it);
         const discounted = pr && pr.t < pr.t0;
         // exact amount owed: VAT-inclusive entries, and any line the supplier discounted, are solved to the cent (the difference travels in the line's discount field)
-        if (vat.mode === 'INCLUSIVE' || discounted) exactInclusiveLine(line, pr ? pr.t / 100 : packPrice(it) * it.quantity);
+        // ALWAYS solved to the cent (also ex-VAT / no-VAT): 400 for 11 pieces is 36.3636... per piece, which the server rounds to cents
+          // and the total drifted (399.96 / 400.07). The few cents travel in the line's discount field so the line total is exactly what was typed.
+          exactInclusiveLine(line, pr ? pr.t / 100 : Math.round(splitPrice(packPrice(it), vat.mode, rate).inclVat * it.quantity * 100) / 100);
         if (it.priceUpdate) {
           line.updatePrices = true; line.sellingPrice = it.priceUpdate.sellingPrice; line.defaultDiscount = it.priceUpdate.discount;
           // the backend sets cost = amount owed / pieces, which would bake the supplier discount into the cost: put it back afterwards

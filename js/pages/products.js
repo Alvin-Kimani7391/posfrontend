@@ -1181,7 +1181,7 @@
         <div class="field" id="wholesale-section" style="border:1px solid var(--color-border); border-radius: var(--radius-md); padding: var(--space-3)">
           <label class="checkbox-row"><input type="checkbox" name="wholesaleEnabled" id="p-wholesale-on" ${on ? 'checked' : ''} /> <span class="text-sm font-semibold">Also sell wholesale</span></label>
           <div id="wholesale-fields" style="${on ? '' : 'display:none;'}">
-          <span class="field-hint">Enter either the price per unit, or the price of the minimum quantity (MOQ) and the price of ONE unit is worked out for you. Once a sale holds at least the MOQ, every unit is charged the wholesale price automatically; below it the normal selling price applies.</span>
+          <span class="field-hint">Enter either the price per unit, or the price of the minimum quantity (MOQ) and the price of ONE unit is worked out for you. Once a sale holds at least the MOQ, the wholesale price applies automatically; below it the normal selling price applies. With <b>the price for the MOQ</b>, every full MOQ is charged exactly that price (10 for 400: 20 units = 800, 30 = 1,200) and units above a full MOQ are charged the price you set below, or the MOQ price divided by the MOQ when you leave it empty.</span>
           <div class="uw-seg" id="ws-mode" role="group" aria-label="How do you price wholesale?">
             <button type="button" data-wsmode="unit" class="on">I know the price per unit</button>
             <button type="button" data-wsmode="total">I know the price for the MOQ</button>
@@ -1193,10 +1193,15 @@
             </div>
             <div class="field" style="margin-bottom: var(--space-2)">
               <label for="p-wtotal" id="ws-total-lbl">Price for the whole MOQ (KES)</label>
-              <input class="input" id="p-wtotal" type="number" step="any" min="0" inputmode="decimal" value="${product && product.moq && product.wholesalePrice ? Math.round(product.moq * product.wholesalePrice * 100) / 100 : ''}" placeholder="e.g. 400" ${on ? '' : 'disabled'} />
+              <input class="input" id="p-wtotal" type="number" step="any" min="0" inputmode="decimal" value="${product && product.moq && product.moqTotal ? product.moqTotal : (product && product.moq && product.wholesalePrice ? Math.round(product.moq * product.wholesalePrice * 100) / 100 : '')}" placeholder="e.g. 400" ${on ? '' : 'disabled'} />
             </div>
           </div>
           <div class="uw-chips" id="ws-moq-chips" style="display:none"></div>
+          <div class="field" id="ws-after-wrap" style="margin-bottom: var(--space-2);display:none">
+            <label for="p-wafter">Price for each unit ABOVE a full MOQ (KES) <span class="text-muted">(optional)</span></label>
+            <input class="input" id="p-wafter" name="afterMoqPrice" type="number" step="any" min="0" inputmode="decimal" value="${product && product.afterMoqPrice ? product.afterMoqPrice : ''}" placeholder="Empty = MOQ price ÷ MOQ" style="max-width:220px" ${on ? '' : 'disabled'} />
+            <span class="field-hint">Example: MOQ 10 for 400 and 70 here: 13 units = 400 + 3 x 70. Empty: the extra units cost the MOQ price per unit (40 each).</span>
+          </div>
           <div class="field" style="margin-bottom: var(--space-2)">
             <label for="p-wprice" id="ws-unit-lbl">Wholesale price per unit (KES)${hasVariants ? ' <span class="text-muted">(default for variants)</span>' : ''}</label>
             <input class="input" id="p-wprice" name="wholesalePrice" type="number" step="any" min="0" inputmode="decimal" value="${product && product.wholesalePrice ? product.wholesalePrice : ''}" placeholder="Lower than the selling price" style="max-width:220px" ${on ? '' : 'disabled'} />
@@ -1929,13 +1934,16 @@
     if (wsToggle) {
       const wsFields = modal.querySelector('#wholesale-fields');
       const wq = (q) => modal.querySelector(q);
-      let wsMode = 'unit';
-      const moqEl = wq('#p-moq'); const totEl = wq('#p-wtotal'); const wpEl = wq('#p-wprice');
+      let wsMode = (product && Number(product.moqTotal) > 0) ? 'total' : 'unit';
+      const moqEl = wq('#p-moq'); const totEl = wq('#p-wtotal'); const wpEl = wq('#p-wprice'); const afEl = wq('#p-wafter');
       const r4 = (n) => Math.round(n * 10000) / 10000;
       const wsCalc = () => {
         const moq = Number(moqEl.value) || 0;
-        if (wsMode === 'total') { const t = Number(totEl.value) || 0; wpEl.value = moq > 0 && t > 0 ? String(r4(t / moq)) : ''; }
-        else { const p = Number(wpEl.value) || 0; totEl.value = moq > 0 && p > 0 ? String(Math.round(moq * p * 100) / 100) : ''; }
+        // The server stores a price in WHOLE CENTS, so the per-unit price is rounded to cents here (what will really be saved) and the
+        // MOQ total always shows what the customer will really be charged: moq x the cent price.
+        const c2 = (n) => Math.round(n * 100) / 100;
+        if (wsMode === 'total') { const t = Number(totEl.value) || 0; wpEl.value = moq > 0 && t > 0 ? String(c2(t / moq)) : ''; }
+        else { const p = c2(Number(wpEl.value) || 0); totEl.value = moq > 0 && p > 0 ? String(Math.round(moq * p * 100) / 100) : ''; }
       };
       const wsRender = () => {
         const pk = packetCtl && packetCtl.isOn();
@@ -1946,6 +1954,7 @@
         wq('#ws-total-lbl').firstChild.textContent = (moq > 0 ? 'Price for ' + uwNum(moq) + ' ' + unitsLbl : 'Price for the whole MOQ') + ' (KES)';
         wq('#ws-unit-lbl').firstChild.textContent = (wsMode === 'total' ? 'Price per ' + (pk ? un : 'unit') + ' (calculated)' : 'Wholesale price per ' + (pk ? un : 'unit')) + ' (KES) ';
         wpEl.readOnly = wsMode === 'total'; totEl.readOnly = wsMode !== 'total';
+        const afw = wq('#ws-after-wrap'); if (afw) afw.style.display = wsMode === 'total' ? '' : 'none';
         wpEl.classList.toggle('uw-auto', wsMode === 'total'); totEl.classList.toggle('uw-auto', wsMode !== 'total');
         wq('#ws-mode').querySelectorAll('[data-wsmode]').forEach((b) => b.classList.toggle('on', b.dataset.wsmode === wsMode));
         // quick MOQ chips from the bulk pack (1 carton, 2 cartons ...)
@@ -1958,6 +1967,13 @@
         const sum = wq('#ws-summary'); const sell = Number(wq('#p-price') && wq('#p-price').value) || 0; const cost = Number(wq('#p-cost') && wq('#p-cost').value) || 0;
         if (moq > 0 && wp > 0) {
           const lines = ['From <b>' + uwNum(moq) + ' ' + unitsLbl + '</b> every ' + (pk ? un : 'unit') + ' costs <b>' + pkMoney(r4(wp)) + '</b> (' + pkMoney(Math.round(moq * wp * 100) / 100) + ' for ' + uwNum(moq) + ')'];
+          if (wsMode === 'total' && tot > 0 && moq > 0) {
+            // exact bundle pricing (same rule as the till and the server): full MOQs at the MOQ price, the rest at the after-MOQ price
+            const af = Number(afEl && afEl.value) || 0; const extra = af > 0 ? af : tot / moq; const m2 = (n) => pkMoney(Math.round(n * 100) / 100);
+            lines.push('Exact prices: ' + uwNum(moq) + ' = <b>' + m2(tot) + '</b>, ' + uwNum(moq * 2) + ' = <b>' + m2(tot * 2) + '</b>, ' + uwNum(moq * 3) + ' = <b>' + m2(tot * 3) + '</b>');
+            lines.push('Above a full MOQ each extra ' + (pk ? un : 'unit') + ' costs <b>' + m2(extra) + '</b>' + (af > 0 ? '' : ' (MOQ price ÷ MOQ)') + ': ' + uwNum(moq + 3) + ' = <b>' + m2(tot + 3 * extra) + '</b>');
+            if (sell > 0 && extra >= sell) lines.push('<span class="uw-bad">The price above the MOQ must be lower than the normal selling price (' + pkMoney(sell) + ')</span>');
+          }
           if (cost > 0) lines.push('Profit per ' + (pk ? un : 'unit') + ': <b class="' + (wp >= cost ? '' : 'uw-bad') + '">' + pkMoney(Math.round((wp - cost) * 10000) / 10000) + '</b>' + (wp > 0 ? ' (' + Math.round(((wp - cost) / wp) * 1000) / 10 + '% margin)' : '') + (wp < cost ? ' <span class="uw-bad">&mdash; below cost!</span>' : ''));
           if (sell > 0 && wp >= sell) lines.push('<span class="uw-bad">Wholesale price must be lower than the normal selling price (' + pkMoney(sell) + ')</span>');
           else if (sell > 0) lines.push('Customer saves ' + pkMoney(r4(sell - wp)) + ' per ' + (pk ? un : 'unit') + ' (' + Math.round(((sell - wp) / sell) * 1000) / 10 + '% off)');
@@ -1967,7 +1983,7 @@
       const wsAll = () => { wsCalc(); wsRender(); };
       wq('#ws-mode').addEventListener('click', (e) => { const b = e.target.closest('[data-wsmode]'); if (!b) return; wsMode = b.dataset.wsmode; wsAll(); (wsMode === 'total' ? totEl : wpEl).focus(); });
       wq('#ws-moq-chips').addEventListener('click', (e) => { const b = e.target.closest('[data-ws-packs]'); if (!b) return; moqEl.value = String(Math.round(Number(b.dataset.wsPacks) * packetCtl.factor() * 1000) / 1000); wsAll(); (wsMode === 'total' ? totEl : wpEl).focus(); });
-      [moqEl, totEl, wpEl].forEach((el) => el.addEventListener('input', wsAll));
+      [moqEl, totEl, wpEl, afEl].forEach((el) => { if (el) el.addEventListener('input', wsAll); });
       ['#p-price', '#p-cost', '#p-pk-factor', '#p-pk-name', '#p-pk-on', '#p-unit', '#uw-unit-price', '#p-pk-cost'].forEach((q) => { const el = wq(q); if (el) { el.addEventListener('input', wsRender); el.addEventListener('change', wsRender); } });
       const syncWholesale = () => {
         const on = wsToggle.checked;
@@ -1977,7 +1993,7 @@
         ['#p-wu-name', '#p-wu-factor'].forEach((q) => { const el = modal.querySelector(q); const row = el && el.closest('.form-row'); if (row) row.style.display = packOn ? 'none' : ''; });
         const wuHint = modal.querySelector('#p-wu-factor') && modal.querySelector('#p-wu-factor').closest('.form-row'); if (wuHint && wuHint.nextElementSibling && wuHint.nextElementSibling.classList.contains('field-hint')) wuHint.nextElementSibling.style.display = packOn ? 'none' : '';
         wsAll();
-        ['#p-moq', '#p-wtotal', '#p-wprice', '#p-wu-name', '#p-wu-factor'].forEach((q) => { const el = modal.querySelector(q); if (el) el.disabled = !on; });
+        ['#p-moq', '#p-wtotal', '#p-wprice', '#p-wafter', '#p-wu-name', '#p-wu-factor'].forEach((q) => { const el = modal.querySelector(q); if (el) el.disabled = !on; });
       };
       const pkOnEl = modal.querySelector('#p-pk-on'); if (pkOnEl) pkOnEl.addEventListener('change', syncWholesale);
       wsToggle.addEventListener('change', () => {
@@ -2145,7 +2161,15 @@
       if (wsToggle) {
         payload.wholesaleEnabled = wholesaleOn;
         // When on: null clears an emptied price (e.g. variants carry their own). When off the saved values are left untouched.
-        if (wholesaleOn) { payload.moq = moqValue; payload.wholesalePrice = wholesalePriceValue > 0 ? wholesalePriceValue : null; }
+        if (wholesaleOn) {
+          payload.moq = moqValue; payload.wholesalePrice = wholesalePriceValue > 0 ? wholesalePriceValue : null;
+          // "I know the price for the MOQ": the exact MOQ price (and the optional price above a full MOQ) are saved too, the per-unit price is derived from them
+          const modeBtn = modal.querySelector('#ws-mode .on'); const bundleMode = !!modeBtn && modeBtn.dataset.wsmode === 'total';
+          const mt = Number((modal.querySelector('#p-wtotal') || {}).value) || 0; const af = Number((modal.querySelector('#p-wafter') || {}).value) || 0;
+          payload.moqTotal = bundleMode && mt > 0 ? mt : null;
+          payload.afterMoqPrice = bundleMode && mt > 0 && af > 0 ? af : null;
+          if (payload.afterMoqPrice !== null && Number.isFinite(priceValue) && payload.afterMoqPrice >= priceValue) { window.UI.toast.error('The price above the MOQ must be lower than the selling price'); modal.querySelector('#p-wafter').focus(); return; }
+        }
       }
 
       if (!isEdit) {

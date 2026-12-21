@@ -1369,7 +1369,9 @@
     const W = window.Wholesale;
     if (!W || !W.featureOn() || !r.product.wholesaleEnabled || !(Number(r.product.moq) > 0)) return '';
     const wp = W.priceOf(r.product, r.variant);
-    return wp === null ? '' : `<small>${fm(wp)} from ${r.product.moq}</small>`;
+    if (wp === null) return '';
+    const bt = W.bundleText ? W.bundleText(r.product, r.variant) : null;
+    return `<small>${bt || `${fm(wp)} from ${r.product.moq}`}</small>`;
   }
 
   /** Neutral grey placeholder in the shape of the till (search + product list on the left, ticket on the right). */
@@ -2720,12 +2722,14 @@
         if (window.PharmacyTill) nameExtra = window.PharmacyTill.tag(item.product._id, state.pharmacy);
         nameExtra += unitControlsHtml(item, i);
         if (window.BatchTill) nameExtra += window.BatchTill.tag(item, i);
+        // MOQ bundle pricing: show how the line is made up (2 × KES 400 + 3 × KES 70) before the plain wording
+        const wsLabel = info.breakdown ? `wholesale: ${info.breakdown}` : 'wholesale price';
         const wholesaleHint = info.priceType === 'WHOLESALE'
-          ? 'wholesale price'
-          : (info.wholesale !== null && info.moq ? `wholesale ${fm(info.wholesale)} from ${info.moq}` : '');
-        const priceHint = item.overridePriceEnabled ? 'price changed' : (info.priceType === 'WHOLESALE' ? 'wholesale price' : (item.autoDiscount ? 'product discount' : wholesaleHint));
+          ? wsLabel
+          : (info.wholesale !== null && info.moq ? `wholesale ${info.bundleText || `${fm(info.wholesale)} from ${info.moq}`}` : '');
+        const priceHint = item.overridePriceEnabled ? 'price changed' : (info.priceType === 'WHOLESALE' ? wsLabel : (item.autoDiscount ? 'product discount' : wholesaleHint));
         priceCell = canOverride
-          ? `<input type="number" class="pb-priceinp ${item.overridePriceEnabled ? 'changed' : ''}" data-action="price" data-idx="${i}" inputmode="decimal" step="0.01" min="0" value="${unit}" aria-label="Selling price" title="Tap to change the selling price for this sale" />${priceHint ? `<small>${priceHint}</small>` : ''}`
+          ? `<input type="number" class="pb-priceinp ${item.overridePriceEnabled ? 'changed' : ''}" data-action="price" data-idx="${i}" inputmode="decimal" step="0.01" min="0" value="${round2(unit)}" aria-label="Selling price" title="Tap to change the selling price for this sale" />${priceHint ? `<small>${priceHint}</small>` : ''}`
           : `@ ${fm(unit)}${priceHint ? `<small>${priceHint}</small>` : ''}`;
       }
       return `
@@ -2821,7 +2825,7 @@
         const v = Number(pinp.value);
         if (line && pinp.value !== '' && Number.isFinite(v) && v >= 0) {
           const base = priceInfoOf(Object.assign({}, line, { overridePriceEnabled: false, overridePrice: null })).unit;
-          if (Math.abs(v - base) < 0.005) { line.overridePriceEnabled = false; line.overridePrice = null; }
+          if (Math.abs(v - base) <= 0.0051) { line.overridePriceEnabled = false; line.overridePrice = null; }
           else { line.overridePriceEnabled = true; line.overridePrice = round2(v); }
           syncAutoDiscount(line);
         }
