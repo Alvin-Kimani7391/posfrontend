@@ -408,7 +408,7 @@
         renderSuspected();
       });
       document.getElementById('sus-days').addEventListener('change', (e) => { sus.days = Number(e.target.value) || 90; renderSuspected(); });
-      document.getElementById('sus-scan').addEventListener('click', () => renderSuspected());
+      document.getElementById('sus-scan').addEventListener('click', () => { sus.force = true; renderSuspected(); });
     } else {
       toolbar.innerHTML = '';
     }
@@ -854,10 +854,10 @@
     const first = (await window.Api.get(path, { ...params, page: 1, limit: 100 }, { fresh: true })).data;
     const items = [...(first.items || [])];
     const pages = Math.min(first.pages || 1, maxPages);
-    for (let p = 2; p <= pages; p += 4) {
+    for (let p = 2; p <= pages; p += 6) {
       if (!alive()) return { items, capped: false, aborted: true };
       const chunk = [];
-      for (let k = p; k < p + 4 && k <= pages; k += 1) chunk.push(window.Api.get(path, { ...params, page: k, limit: 100 }, { fresh: true }).then((r) => r.data.items || []));
+      for (let k = p; k < p + 6 && k <= pages; k += 1) chunk.push(window.Api.get(path, { ...params, page: k, limit: 100 }, { fresh: true }).then((r) => r.data.items || []));
       (await Promise.all(chunk)).forEach((a) => items.push(...a));
     }
     return { items, capped: (first.pages || 1) > maxPages };
@@ -877,16 +877,31 @@
       const from = new Date(Date.now() - sus.days * 86400000).toISOString();
       const branches = await getBranches();
       const branchName = (id) => { const b = (branches || []).find((x) => String(x._id) === String(id)); return b ? b.name : ''; };
-      const [moveRes, stockRes] = await Promise.all([
-        Promise.all(IN_TYPES.map((type) => pagedAll('/inventory/movements', { branchId, type, from }, 20, alive).catch(() => ({ items: [], failed: true })))),
-        pagedAll('/inventory', { branchId }, 40, alive).catch(() => ({ items: [], failed: true })),
-      ]);
-      if (!alive()) return;
-      const moves = moveRes.flatMap((r) => r.items).filter((m) => Number(m.quantity) >= T).sort((a, b) => Number(b.quantity) - Number(a.quantity) || new Date(b.createdAt) - new Date(a.createdAt));
-      const high = stockRes.items.filter((r) => Number(r.quantity) >= T).sort((a, b) => Number(b.quantity) - Number(a.quantity));
-      const neg = stockRes.items.filter((r) => Number(r.quantity) < 0).sort((a, b) => Number(a.quantity) - Number(b.quantity));
-      const capped = moveRes.some((r) => r.capped) || stockRes.capped;
-      const failed = moveRes.some((r) => r.failed) || stockRes.failed;
+      // Fast path: the same scan seen in the last 5 minutes is shown at once ("Scan again" always fetches fresh data).
+      const ckey = `pos.inv.susScan:${branchId}:${sus.days}:${T}`;
+      let moves; let high; let neg; let capped; let failed; let fromCache = false;
+      if (!sus.force) {
+        try { const c = JSON.parse(sessionStorage.getItem(ckey) || 'null'); if (c && Date.now() - c.at < 300000) { ({ moves, high, neg, capped, failed } = c.d); fromCache = true; } } catch { /* no saved scan */ }
+      }
+      sus.force = false;
+      if (!fromCache) {
+        const prog = document.getElementById('sus-progress');
+        if (prog) prog.textContent = `Scanning the latest stock records for quantities above ${fmt(T)}… (first scan can take a few seconds, the next one is instant)`;
+        // limited page counts: the newest records are scanned first, so the view stays fast on big shops
+        const [moveRes, stockRes] = await Promise.all([
+          Promise.all(IN_TYPES.map((type) => pagedAll('/inventory/movements', { branchId, type, from }, 6, alive).catch(() => ({ items: [], failed: true })))),
+          pagedAll('/inventory', { branchId }, 30, alive).catch(() => ({ items: [], failed: true })),
+        ]);
+        if (!alive()) return;
+        moves = moveRes.flatMap((r) => r.items).filter((m) => Number(m.quantity) >= T).sort((a, b) => Number(b.quantity) - Number(a.quantity) || new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 300)
+          .map((m) => ({ _id: m._id, productId: m.productId && typeof m.productId === 'object' ? { _id: m.productId._id, name: m.productId.name, sku: m.productId.sku } : m.productId, variantId: m.variantId && typeof m.variantId === 'object' ? { _id: m.variantId._id } : m.variantId, quantity: m.quantity, type: m.type, reason: m.reason, createdAt: m.createdAt, branchId: m.branchId, location: m.location, warehouseId: m.warehouseId && m.warehouseId.name ? { name: m.warehouseId.name } : undefined, performedBy: m.performedBy && m.performedBy.name ? { name: m.performedBy.name } : undefined, newStock: m.newStock }));
+        const slim = (r) => ({ productId: r.productId && typeof r.productId === 'object' ? { _id: r.productId._id, name: r.productId.name, sku: r.productId.sku } : r.productId, variantId: r.variantId && typeof r.variantId === 'object' ? { _id: r.variantId._id } : r.variantId, quantity: r.quantity, updatedAt: r.updatedAt });
+        high = stockRes.items.filter((r) => Number(r.quantity) >= T).sort((a, b) => Number(b.quantity) - Number(a.quantity)).slice(0, 300).map(slim);
+        neg = stockRes.items.filter((r) => Number(r.quantity) < 0).sort((a, b) => Number(a.quantity) - Number(b.quantity)).slice(0, 300).map(slim);
+        capped = moveRes.some((r) => r.capped) || !!stockRes.capped;
+        failed = moveRes.some((r) => r.failed) || !!stockRes.failed;
+        if (!failed) { try { sessionStorage.setItem(ckey, JSON.stringify({ at: Date.now(), d: { moves, high, neg, capped, failed } })); } catch { /* storage full: fine */ } }
+      }
       const products = new Set([...neg.map((r) => String(r.productId && r.productId._id || r.productId)), ...moves.map((m) => String(m.productId && m.productId._id || m.productId)), ...high.map((r) => String(r.productId && r.productId._id || r.productId))]);
       const why = (m) => {
         const q = Number(m.quantity); const out = [];
@@ -963,7 +978,7 @@
       }));
       // batch numbers that are not in the movement note come from the batch records
       (async () => {
-        for (const m of moves.slice(0, 40)) {
+        for (const m of moves.slice(0, 15)) {
           if (!alive()) return;
           if (batchOfMove(m)) continue;
           try {
@@ -1116,6 +1131,7 @@
   async function openBatchesModal({ pid, vid, loc }) {
     const branchId = window.AppShell.getActiveBranchId();
     const modal = window.UI.openModal({ title: 'Batches', maxWidth: '760px', bodyHtml: `<div id="bt-body">${window.UI.skeletonRows(1, 3)}</div>`, footerHtml: '<button class="btn btn-secondary" data-action="close">Close</button>' });
+    modal.querySelector('[data-action="close"]').addEventListener('click', window.UI.closeModal);
     const body = modal.querySelector('#bt-body');
     try {
       const params = { branchId, productId: pid, location: loc || 'RETAIL' };
@@ -1123,12 +1139,13 @@
       const { data } = await window.Api.get('/batches/product', params);
       const t = data.totals;
       const dt = (d) => (d ? new Date(d).toLocaleDateString('en-KE', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '—');
+      const dtl = (d) => (d ? new Date(d).toLocaleDateString('en-KE', { day: 'numeric', month: 'short', year: 'numeric' }) : '—'); // a real timestamp: show it in the user's own day
       const badge = (b) => `<span class="badge ${b.needsReconciliation || b.expired ? 'badge-danger' : b.status === 'active' ? 'badge-success' : 'badge-warning'}">${esc(b.statusLabel)}</span>`;
-      const rows = data.batches.length ? data.batches.map((b) => `<tr><td>${esc(b.batchNumber)}</td><td style="text-align:right">${b.receivedQuantity == null ? '—' : b.receivedQuantity}</td><td style="text-align:right"><strong>${b.quantity}</strong></td><td>${dt(b.expiryDate)}${b.daysLeft != null && !b.expired ? ` <span class="text-muted text-sm">(${b.daysLeft}d)</span>` : ''}</td><td>${badge(b)}${b.reconciliationNote ? `<div class="text-sm text-muted">${esc(b.reconciliationNote)}</div>` : ''}</td></tr>`).join('')
-        : '<tr><td colspan="5" class="text-muted">No batch has stock left.</td></tr>';
+      const rows = data.batches.length ? data.batches.map((b) => `<tr><td>${esc(b.batchNumber)}</td><td>${dtl(b.receivedAt)}</td><td style="text-align:right">${b.receivedQuantity == null ? '—' : b.receivedQuantity}</td><td style="text-align:right"><strong>${b.quantity}</strong></td><td>${dt(b.expiryDate)}${b.daysLeft != null && !b.expired ? ` <span class="text-muted text-sm">(${b.daysLeft}d)</span>` : ''}</td><td>${badge(b)}${b.reconciliationNote ? `<div class="text-sm text-muted">${esc(b.reconciliationNote)}</div>` : ''}</td></tr>`).join('')
+        : '<tr><td colspan="6" class="text-muted">No batch has stock left.</td></tr>';
       body.innerHTML = `
         ${t.mismatch ? `<div class="alert alert-danger" style="margin-bottom:12px"><strong>Stock does not reconcile.</strong> Batches hold ${t.batched} but stock shows ${t.onHand} (${t.discrepancy}). Needs a physical count; nothing was changed automatically.</div>` : ''}
-        <div class="table-wrap"><table class="table"><thead><tr><th>Batch</th><th style="text-align:right">Received</th><th style="text-align:right">Remaining</th><th>Expiry</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <div class="table-wrap"><table class="table"><thead><tr><th>Batch</th><th>Date received</th><th style="text-align:right">Qty received</th><th style="text-align:right">Remaining</th><th>Expiry</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>
         <p class="text-sm" style="margin-top:12px">In batches: <strong>${t.batched}</strong> &nbsp;·&nbsp; Stock on hand: <strong>${t.onHand}</strong>${t.unbatched > 0 ? ` &nbsp;·&nbsp; Without a batch: <strong>${t.unbatched}</strong>` : ''}</p>`;
     } catch (err) {
       body.innerHTML = `<p class="text-danger">${esc(err.message || 'Could not load batches')}</p>`;

@@ -238,9 +238,13 @@
     const need = Number(needed) || 0;
     let short = Math.max(0, r3(need - avail));
     const serial = !!product.trackSerialNumber;
-    const trackExp = !!product.trackExpiry;
-    const trackBatch = !!product.trackBatch || trackExp;
-    const businessBatch = !!(window.AppShell && window.AppShell.hasFeature && window.AppShell.hasFeature('batchTracking'));
+    // Tracking flags: from the product, else from the copy this till remembered while online (the offline catalog can lack them).
+    const trkKey = `pos.sf.trk:${product._id}`;
+    let savedTrk = null; try { savedTrk = JSON.parse(localStorage.getItem(trkKey) || 'null'); } catch { /* none saved */ }
+    const trackExp = !!product.trackExpiry || !!(savedTrk && savedTrk.e);
+    const trackBatch = !!product.trackBatch || trackExp || !!(savedTrk && savedTrk.b);
+    if (product.trackBatch || product.trackExpiry) { try { localStorage.setItem(trkKey, JSON.stringify({ b: !!(product.trackBatch || product.trackExpiry), e: !!product.trackExpiry })); } catch { /* optional */ } }
+    const businessBatch = true; // a batch-tracked product always needs its batch number, online or offline
     let tab = ab.receive ? 'receive' : (ab.adjust ? 'adjust' : 'none');
     let mode = 'count'; // adjust: count | add | remove
     let removeType = 'ADJUSTMENT_OUT';
@@ -499,11 +503,12 @@
           if (uk && !uk.validBase(d)) { busy = false; goBtn.disabled = false; label(); return bad(qEl, 'That makes a part of a single unit. Enter a whole number.'); }
           const exp = $('#sf-exp').value; const batch = $('#sf-batch').value.trim(); const cost = Number($('#sf-cost').value); const reasonTyped = $('#sf-reason').value.trim();
           // the batch is written into the movement note too, so Inventory > Movements can always show quantity + batch
-          const reason = (`${reasonTyped || 'Received at till'}${batch ? ` · Batch: ${batch}` : ''}${bigTag}`).slice(0, 400);
+          const reason = (`${reasonTyped || 'Received at till'}${batch ? ` · Batch: ${batch}` : ''}${bigTag}`).slice(0, offline ? 150 : 400);
           if (trackExp && !exp) { busy = false; goBtn.disabled = false; label(); return bad($('#sf-exp'), 'Enter the expiry date for this stock'); }
-          if (trackBatch && businessBatch && !batch && !exp) { busy = false; goBtn.disabled = false; label(); return bad($('#sf-batch'), 'Enter the batch number'); }
+          if (trackBatch && !batch && !exp) { busy = false; goBtn.disabled = false; label(); return bad($('#sf-batch'), 'Enter the batch number'); }
           if (offline) {
-            await window.Offline.stock.receive({ productId: product._id, variantId: variant ? variant._id : undefined, quantity: d, costPriceCents: cost > 0 ? Math.round((cost / ((uk && uk.factor()) || 1)) * 100) : undefined, batchNumber: batch || undefined, expiryDate: exp || undefined, reason: reason || undefined });
+            await window.Offline.stock.receive({ productId: product._id, variantId: variant ? variant._id : undefined, quantity: d, // batchNumber / expiryDate below are saved in the outbox and uploaded with the stock
+               costPriceCents: cost > 0 ? Math.round((cost / ((uk && uk.factor()) || 1)) * 100) : undefined, batchNumber: batch || undefined, expiryDate: exp || undefined, reason: reason || undefined });
           } else {
             await window.Api.post('/inventory/receive', { branchId, productId: product._id, variantId: variant ? variant._id : undefined, quantity: uk && uk.unitId() ? uk.entered() : d, unitId: uk ? uk.unitId() : undefined, updateCost: uk && cost > 0 ? uk.updateCost() : undefined, costPrice: cost > 0 ? cost : undefined, batchNumber: batch || undefined, expiryDate: exp || undefined, reason });
           }
