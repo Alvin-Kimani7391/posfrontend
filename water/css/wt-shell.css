@@ -1,0 +1,41 @@
+/* Collapsible sidebar, Sales full view / full screen, and the notification bell. */
+.wt-viewbtn{width:42px;height:42px;border-radius:12px;border:1.5px solid var(--line);background:#fff;color:var(--ink,#0a0a0b);display:grid;place-items:center;cursor:pointer;flex:none}
+.wt-viewbtn[hidden]{display:none}
+.wt-viewbtn:hover{background:#f1f6fe}
+.wt-viewbtn.on{background:#f1f6fe;border-color:#1570ef;color:#1570ef}
+.wt-viewbtn:focus-visible,.wt-railbtn:focus-visible{outline:2px solid #4f9bff;outline-offset:2px}
+.wt-railbtn{display:flex;align-items:center;justify-content:center;gap:8px;margin:6px 12px;min-height:40px;border:1px solid rgba(255,255,255,.12);border-radius:12px;background:transparent;color:#b6bcc7;font:600 13px inherit;cursor:pointer;flex:none}
+.wt-railbtn:hover{background:rgba(255,255,255,.07);color:#fff}
+
+@media(min-width:861px){
+  .wt-rail{transition:width .18s ease}
+  body.wt-railed .wt-rail{width:76px}
+  body.wt-railed .wt-brand{justify-content:center;padding:0}
+  body.wt-railed .wt-brand>div,body.wt-railed .wt-foot,body.wt-railed .wt-nav a span,body.wt-railed .wt-railbtn span{display:none}
+  body.wt-railed .wt-nav a{justify-content:center;position:relative;gap:0;padding:10px 0}
+  body.wt-railed .wt-nav .sep{font-size:0;height:1px;padding:0;margin:8px 10px;border:0;background:rgba(255,255,255,.12)}
+  body.wt-railed .wt-nav .sep:before{display:none}
+  body.wt-railed .wt-nav .bdg{position:absolute;top:2px;right:4px;margin:0;padding:0 5px}
+  body.wt-railed .wt-railbtn svg{transform:rotate(180deg)}
+}
+@media(max-width:860px){.wt-railbtn{display:none}}
+
+/* Full view (Sales only): the sale takes the whole window */
+body.wt-full .wt-rail{display:none}
+body.wt-full .wt-main{padding-bottom:env(safe-area-inset-bottom,0px)}
+
+body.wt-sales #pg .wt-pos{grid-template-columns:minmax(0,1fr) 340px}
+body.wt-sales #pg.wt-w-xl .wt-pos{grid-template-columns:minmax(0,1fr) 440px}
+body.wt-sales #pg.wt-w-sm .wt-pos{grid-template-columns:minmax(0,1fr)}
+body.wt-sales #pg .wt-cart{position:sticky;top:76px;max-height:calc(100vh - 90px);overflow:auto}
+body.wt-sales #pg.wt-w-sm .wt-cart{position:static;max-height:none}
+
+/* Notification bell: uses the main POS .notif-* styles */
+.wt-bellw{position:relative}
+.wt-bellw .notif-bell-btn{width:42px;height:42px;position:relative}
+.wt-bellw .notif-dropdown{position:absolute;right:0;top:50px;left:auto;z-index:60}
+.wt-bellw .notif-item{width:100%;display:flex;gap:10px;text-align:left}
+@media(max-width:860px){.wt-bellw .notif-dropdown{position:fixed;left:12px;right:12px;top:60px;width:auto;max-width:none}}
+.wt-bellw .notif-badge[hidden],.wt-bellw .notif-dropdown[hidden]{display:none}
+.wt-bellw .notif-dropdown-head .btn-link{width:auto;padding:0 0 0 10px}
+.wt-bellw .notif-dropdown-head{display:flex;justify-content:space-between;align-items:center;white-space:nowrap}

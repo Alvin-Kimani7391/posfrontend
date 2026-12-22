@@ -333,13 +333,35 @@
   const ago = (d) => { const s = (Date.now() - new Date(d)) / 1000; return s < 60 ? 'just now' : s < 3600 ? Math.floor(s / 60) + ' min ago' : s < 86400 ? Math.floor(s / 3600) + ' h ago' : Math.floor(s / 86400) + ' d ago'; };
   const BELL = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/></svg>';
   function mini(n) { document.querySelectorAll('.wt-mini').forEach((x) => x.remove()); const m = document.createElement('div'); m.className = 'wt-mini'; m.innerHTML = `<span class="d ${E(n.severity || 'info')}"></span><div><b>${E(n.title || 'Notification')}</b><small>${E(n.message || '')}</small></div>`; m.onclick = () => { m.remove(); location.hash = '#/x_notify'; }; document.body.appendChild(m); setTimeout(() => m.classList.add('in'), 20); setTimeout(() => { m.classList.remove('in'); setTimeout(() => m.remove(), 300); }, 7000); }
-  function drawBell() { const w = $('#wt-bell'); if (!w) return; const b = $('.bd', w); b.hidden = !N.unread; b.textContent = N.unread > 9 ? '9+' : N.unread; const pn = $('.pn', w); if (pn && !pn.hidden) drawPanel(); }
-  function drawPanel() { const pn = $('#wt-bell .pn'); pn.innerHTML = `<div class="ph"><b>Notifications</b>${N.unread ? '<button id="mr">Mark all read</button>' : ''}</div>${N.items.length ? N.items.map((n) => `<div class="ni ${n.readAt ? '' : 'un'}" data-id="${n._id}"><span class="d ${E(n.severity || 'info')}"></span><div><b>${E(n.title)}</b><small>${E(n.message || '')}</small><em>${ago(n.createdAt)}</em></div></div>`).join('') : '<div class="ne">You are all caught up.</div>'}<a class="pa" href="#/x_notify">See all notifications</a>`;
-    pn.querySelectorAll('.ni').forEach((r) => r.onclick = async () => { try { await Api.post(`/notifications/${r.dataset.id}/read`); } catch (e) { /* ignore */ } pn.hidden = true; location.hash = '#/x_notify'; pull(); });
-    const mr = $('#mr', pn); if (mr) mr.onclick = async (e) => { e.stopPropagation(); try { await Api.post('/notifications/mark-all-read'); } catch (x) { /* ignore */ } pull(); }; $('.pa', pn).onclick = () => { pn.hidden = true; }; }
-  async function pull() { if (N.off) return; try { const { data } = await Api.get('/notifications', { limit: 8, page: 1 }); N.items = data.items || []; N.unread = data.unreadCount || 0; const fresh = N.items.filter((n) => !N.seen.has(n._id)); N.items.forEach((n) => N.seen.add(n._id)); if (!N.first) { const u = fresh.find((n) => !n.readAt); if (u) mini(u); } N.first = false; drawBell(); } catch (e) { if (e && (e.status === 403 || e.status === 401)) { N.off = true; const w = $('#wt-bell'); if (w) w.remove(); } } }
-  function mountBell() { const top = $('.wt-top'); if (!top || $('#wt-bell')) return; const w = document.createElement('div'); w.id = 'wt-bell'; w.className = 'wt-bellw'; w.innerHTML = `<button class="bb" aria-label="Notifications">${BELL}<i class="bd" hidden></i></button><div class="pn" hidden></div>`; const live = $('#upd'); top.insertBefore(w, live || null);
-    $('.bb', w).onclick = (e) => { e.stopPropagation(); const pn = $('.pn', w); pn.hidden = !pn.hidden; if (!pn.hidden) { drawPanel(); pull(); } }; document.addEventListener('click', (e) => { if (!w.contains(e.target)) $('.pn', w).hidden = true; }); pull(); }
-  setInterval(() => { mountBell(); }, 1000); setInterval(pull, 20000);
+  /* Same look and behaviour as the main POS bell (js/core/notifications.js). */
+  const SOUND = 'pos.notifSound';
+  const soundOn = () => { try { return localStorage.getItem(SOUND) !== 'off'; } catch (e) { return true; } };
+  let actx = null;
+  const unlock = () => { const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return; try { actx = actx || new AC(); if (actx.state === 'suspended') actx.resume().catch(() => {}); } catch (e) { /* no audio */ } };
+  ['pointerdown', 'keydown'].forEach((ev) => document.addEventListener(ev, unlock, true));
+  function ping() { if (!soundOn() || !actx || actx.state !== 'running') return; const t = actx.currentTime; [[880, 0], [1318.5, 0.14]].forEach(([f, d]) => { const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = f; g.gain.setValueAtTime(0.0001, t + d); g.gain.exponentialRampToValueAtTime(0.35, t + d + 0.015); g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.26); o.connect(g).connect(actx.destination); o.start(t + d); o.stop(t + d + 0.3); }); }
+  function drawBell() { const w = $('#wt-bell'); if (!w) return; const b = $('.notif-badge', w); b.hidden = !N.unread; b.textContent = N.unread > 9 ? '9+' : N.unread; if (!$('.notif-dropdown', w).hidden) drawPanel(); }
+  function drawPanel() {
+    const pn = $('#wt-bell .notif-dropdown');
+    pn.innerHTML = `<div class="notif-dropdown-head"><span>Notifications</span><span><button class="btn-link" type="button" id="ns">Sound: ${soundOn() ? 'on' : 'off'}</button>${N.unread ? ' <button class="btn-link" type="button" id="mr">Mark all read</button>' : ''}</span></div>
+      <div class="notif-dropdown-list">${N.items.length ? N.items.map((n) => `<button type="button" class="notif-item ${n.readAt ? '' : 'unread'}" data-id="${E(n._id)}"><span class="notif-dot notif-dot-${E(n.severity || 'info')}"></span><span class="notif-item-body"><span class="notif-item-title">${E(n.title)}</span><span class="notif-item-message">${E(n.message || '')}</span><span class="notif-item-time">${ago(n.createdAt)}</span></span></button>`).join('') : '<div class="notif-empty">You\'re all caught up.</div>'}</div>
+      <a class="notif-dropdown-foot" href="#/x_notify">View all notifications</a>`;
+    pn.querySelectorAll('.notif-item').forEach((r) => r.onclick = async () => { pn.hidden = true; try { await Api.post(`/notifications/${r.dataset.id}/read`); } catch (e) { /* non-fatal */ } location.hash = '#/x_notify'; pull(); });
+    $('#ns', pn).onclick = () => { try { localStorage.setItem(SOUND, soundOn() ? 'off' : 'on'); } catch (e) { /* ignore */ } unlock(); drawPanel(); ping(); };
+    const mr = $('#mr', pn); if (mr) mr.onclick = async () => { try { await Api.post('/notifications/mark-all-read'); } catch (x) { toast.err(x.message); } pull(); };
+    $('.notif-dropdown-foot', pn).onclick = () => { pn.hidden = true; };
+  }
+  async function pull() { if (N.off) return; try { const { data } = await Api.get('/notifications', { limit: 8, page: 1 }); N.items = data.items || []; N.unread = data.unreadCount || 0; const fresh = N.items.filter((n) => !N.seen.has(n._id)); N.items.forEach((n) => N.seen.add(n._id)); if (!N.first) { const u = fresh.find((n) => !n.readAt); if (u) { mini(u); ping(); } } N.first = false; drawBell(); } catch (e) { if (e && (e.status === 403 || e.status === 401)) { N.off = true; const w = $('#wt-bell'); if (w) w.remove(); } } }
+  function mountBell() {
+    const top = $('.wt-top'); if (!top || N.off || $('#wt-bell')) return;
+    const w = document.createElement('div'); w.id = 'wt-bell'; w.className = 'wt-bellw';
+    w.innerHTML = `<button type="button" class="btn btn-ghost btn-icon notif-bell-btn" title="Notifications" aria-label="Notifications">${BELL}<span class="notif-badge" hidden></span></button><div class="dropdown-menu notif-dropdown" hidden></div>`;
+    top.insertBefore(w, $('#upd'));
+    /* clicks inside stay inside, so redrawing the list never closes it */
+    w.onclick = (e) => e.stopPropagation();
+    $('.notif-bell-btn', w).onclick = () => { const pn = $('.notif-dropdown', w); pn.hidden = !pn.hidden; if (!pn.hidden) { drawPanel(); pull(); } };
+    document.addEventListener('click', () => { $('.notif-dropdown', w).hidden = true; }); pull();
+  }
+  setInterval(() => { mountBell(); }, 1000); setInterval(() => { if (!document.hidden) pull(); }, 15000);
   window.WT.hub = { productSheet, runBatch, refreshProduction: () => { const pg = $('#pg'); if (pg) V.production(pg); } };
 })();

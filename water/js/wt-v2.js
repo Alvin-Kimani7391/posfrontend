@@ -110,7 +110,7 @@
     const [mats, dir] = await Promise.all([list((await Api.get('/water/materials', { ...qs(), limit: 200 })).data.materials || []), SUP.all()]);
     if (!mats.length) { toast.err('Add a material first'); return; }
     const first = mats.find((m) => m.id === materialId) || mats[0], usual = supplier || ls.get('wt.matsup.' + first.id, '');
-    const cost0 = (m) => ru(m.avgCost != null ? m.avgCost : m.unitCost != null ? m.unitCost : m.currentQty > 0 ? m.stockValue / m.currentQty : 0) || '';
+    const cost0 = (m) => ru((m.averageCost != null ? m.averageCost : m.currentQty > 0 ? m.stockValue / m.currentQty : 0) * (m.conversionFactor || 1)) || ''; /* price per PURCHASE unit */
     const f = { supplier: (dir.some((s) => s.name === usual) ? usual : '') || (dir[0] && dir[0].name) || '', newName: '', newPhone: '', invoice: '', transport: '', method: 'CASH', paid: '', receive: true }; const rows = [{ m: first.id, q: '', c: cost0(first) }];
     sheet('Buy stock', `<div class="wt-f"><div><label>Supplier</label><div style="display:flex;gap:6px"><select data-k="supplier" id="supsel" style="flex:1;min-width:0">${supOpts(dir, f.supplier)}</select><button type="button" class="wt-btn sec" id="nsup" style="white-space:nowrap">${IC('plus', 16)} New Supplier</button></div></div><div><label>Invoice no (optional)</label><input data-k="invoice"></div></div>
       <h4 class="rp-h">Items bought</h4><div id="rw"></div><button class="wt-btn sec" id="ad" style="margin:6px 0">${IC('plus', 16)} Add another item</button>
@@ -158,6 +158,7 @@
       $('#by', d).onclick = () => { close(); buyStock({ materialId: m.id, supplier: f.usual, done }); };
       $('#sv', d).onclick = (e) => run(e.currentTarget, async () => { if (!f.name.trim()) throw new Error('Enter a name'); ls.set('wt.matsup.' + m.id, f.usual);
         await Api.put('/water/materials/' + m.id, { name: f.name.trim(), ...(f.minQty !== '' && { minQty: val(f.minQty) }), ...(f.reorderQty !== '' && { reorderQty: val(f.reorderQty) }) }); close(); toast.ok('Material saved'); done(); });
+      if (window.WT.matExtra) window.WT.matExtra(d, m, close, done);
       loadBills().then(({ bills }) => { const rows = bills.filter((b) => b.kind === 'MATERIAL').flatMap((b) => b.lines.filter((l) => String(l.materialId) === String(m.id)).map((l) => ({ b, l }))).sort((a, b) => new Date(b.b.date) - new Date(a.b.date)).slice(0, 6); const h = $('#hist', d); if (h && rows.length) h.innerHTML = `<h4 class="rp-h">Recent supplies</h4>${rows.map(({ b, l }) => `<div class="wt-row"><div style="flex:1"><b>${E(b.supplier)}</b><div class="mut sm">${dshort(b.date)} · ${fmt(l.qty, 2)} ${E(l.unit)} @ ${money(l.cost)}</div></div><b>${money(ru(l.qty * l.cost))}</b></div>`).join('')}`; }).catch(() => {});
     });
   }
