@@ -2679,8 +2679,30 @@
     schedulePromoQuote();
   }
 
+  /* Cart row extras: 3-dots sits between the line number and the barcode; the wholesale sentence gets one full line. */
+  function ensureTicketStyle() {
+    if (document.getElementById('pz-ticket-style')) return;
+    const st = document.createElement('style'); st.id = 'pz-ticket-style';
+    st.textContent = `
+      #pz-root { --pz-left-cols: 52px minmax(0, 1fr) 112px; --pz-price-col: 112px; }
+      #pz-root[data-mode="WHOLESALE"] { --pz-left-cols: 52px minmax(0, 1fr) 176px; }
+      #pz-root.pz-bc { --pz-left-cols: 52px 150px minmax(0, 1fr) 120px; --pz-price-col: 120px; }
+      #pz-root.pz-bc[data-mode="WHOLESALE"] { --pz-left-cols: 52px 150px minmax(0, 1fr) 176px; }
+      #pz-root .pz-tr .pz-c-no { display: flex; align-items: center; justify-content: space-between; }
+      #pz-root .pz-tr .pz-c-no .qe-dots { margin: 0; flex: none; }
+      #pz-root:not(.pz-wide) .pz-tr .pz-c-no { display: none; }
+      #pz-root .pz-idline { display: flex; align-items: center; gap: 4px; }
+      #pz-root .pz-idline:empty, #pz-root.pz-wide .pz-idline .qe-dots { display: none; }
+      #pz-root:not(.pz-wide) .pz-idline .qe-dots { width: 26px; height: 22px; margin: 0; flex: none; }
+      #pz-root .pz-wsnote { grid-column: 1 / -1; min-width: 0; font-size: 12px; line-height: 1.3; color: var(--color-text-muted); }
+      #pz-root.pz-wide .pz-tr.pz-has-note { grid-template-rows: 1fr auto; }
+      #pz-root.pz-wide .pz-wsnote { padding: 0 var(--space-4) 6px calc(100% - var(--pz-right-w) - var(--space-4) - var(--pz-price-col)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }`;
+    document.head.appendChild(st);
+  }
+
   /* One row per product: Products half (# | Barcode | Name | Price) and Cart half (Qty | Discount | Subtotal | x) */
   function renderTicket(flashKey) {
+    ensureTicketStyle();
     const el = $('pz-ticket');
     if (!el) return;
     const foot = $('pz-products-foot');
@@ -2711,6 +2733,7 @@
       let priceCell;
       let nameExtra = '';
       let unitCell = '';
+      let wsNote = ''; // wholesale sentence: its own line under the row, from the price column across
       if (item.ws) {
         const u = wsUnitOf(item);
         const issue = wsStockIssue(item);
@@ -2722,27 +2745,23 @@
         if (window.PharmacyTill) nameExtra = window.PharmacyTill.tag(item.product._id, state.pharmacy);
         nameExtra += unitControlsHtml(item, i);
         if (window.BatchTill) nameExtra += window.BatchTill.tag(item, i);
-        // MOQ bundle pricing: show how the line is made up (2 × KES 400 + 3 × KES 70) before the plain wording
-        const wsLabel = info.breakdown ? `wholesale: ${String(info.breakdown).replace(/KES\s?/g, '').replace(/\.00\b/g, '')}` : 'wholesale price'; // compact (1 × 400 + 3 × 70) so it fits the price cell; the full text is the tooltip
-        const wholesaleHint = info.priceType === 'WHOLESALE'
-          ? wsLabel
-          : (info.wholesale !== null && info.moq ? `wholesale ${info.bundleText || `${fm(info.wholesale)} from ${info.moq}`}` : '');
-        const priceHint = item.overridePriceEnabled ? 'price changed' : (info.priceType === 'WHOLESALE' ? wsLabel : (item.autoDiscount ? 'product discount' : wholesaleHint));
-        priceCell = canOverride
-          ? `<input type="number" class="pb-priceinp ${item.overridePriceEnabled ? 'changed' : ''}" data-action="price" data-idx="${i}" inputmode="decimal" step="0.01" min="0" value="${round2(unit)}" aria-label="Selling price" title="Tap to change the selling price for this sale" />${priceHint ? `<small class="pz-ws" title="${esc(info.breakdown || priceHint)}">${esc(priceHint)}</small>` : ''}`
-          : `@ ${fm(unit)}${priceHint ? `<small class="pz-ws" title="${esc(info.breakdown || priceHint)}">${esc(priceHint)}</small>` : ''}`;
-        if (!document.getElementById('pz-ws-style')) { // the hint wraps inside the price cell: it can no longer run over the quantity box
-          const st = document.createElement('style'); st.id = 'pz-ws-style';
-          st.textContent = '#pz-root .pz-price small.pz-ws{display:block;width:0;min-width:100%;white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.25;font-size:10.5px;margin-top:2px}#pz-root .pz-tr .pz-c-price{min-width:0;overflow:hidden}';
-          document.head.appendChild(st);
+        const plain = (t) => String(t).replace(/\.00\b/g, '');
+        if (!item.overridePriceEnabled) {
+          if (info.priceType === 'WHOLESALE') wsNote = info.breakdown ? `Wholesale price applied: ${plain(info.breakdown)}` : `Wholesale price applied: ${plain(fm(unit))} each`;
+          else if (info.wholesale !== null && info.moq) wsNote = `Wholesale price: ${plain(info.bundleText || `${fm(info.wholesale)} from ${info.moq}`)}`;
         }
+        const priceHint = item.overridePriceEnabled ? 'price changed' : (info.priceType !== 'WHOLESALE' && item.autoDiscount ? 'product discount' : '');
+        priceCell = canOverride
+          ? `<input type="number" class="pb-priceinp ${item.overridePriceEnabled ? 'changed' : ''}" data-action="price" data-idx="${i}" inputmode="decimal" step="0.01" min="0" value="${round2(unit)}" aria-label="Selling price" title="Tap to change the selling price for this sale" />${priceHint ? `<small>${esc(priceHint)}</small>` : ''}`
+          : `@ ${fm(unit)}${priceHint ? `<small>${esc(priceHint)}</small>` : ''}`;
       }
+      const dots = item.ws ? '' : qeDots(item.product, item.variant);
       return `
-        <div class="pz-tr ${cls}" data-idx="${i}" data-key="${esc(k)}">
+        <div class="pz-tr ${cls}${wsNote ? ' pz-has-note' : ''}" data-idx="${i}" data-key="${esc(k)}">
           <div class="pz-left">
-            <span class="pz-c-no">${i + 1}</span>
+            <span class="pz-c-no">${i + 1}${dots}</span>
             <span class="pz-c-bc pz-mono">${esc(bc) || '-'}</span>
-            <span class="pz-c-name pz-name">${item.ws ? '' : qeDots(item.product, item.variant)}<span class="pz-nm">${esc(nameOf(item.product, item.variant))}</span>${nameExtra}${bc ? `<small class="pz-name-bc">${esc(bc)}</small>` : ''}</span>
+            <span class="pz-c-name pz-name"><span class="pz-nm">${esc(nameOf(item.product, item.variant))}</span>${nameExtra}<span class="pz-idline">${dots}${bc ? `<small class="pz-name-bc">${esc(bc)}</small>` : ''}</span></span>
             <span class="pz-c-price pz-price">${priceCell}</span>
           </div>
           <div class="pz-rgt">
@@ -2756,6 +2775,7 @@
             <div class="pz-c-sub pz-sub">${fm(preview.total)}</div>
             <button type="button" class="pz-c-x pz-x" data-action="remove" data-idx="${i}" aria-label="Remove item">${window.Icons.get('close')}</button>
           </div>
+          ${wsNote ? `<div class="pz-wsnote">${esc(wsNote)}</div>` : ''}
         </div>`;
     }).join('');
     el.scrollTop = scrollTop;

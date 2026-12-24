@@ -39,3 +39,6 @@ body.wt-sales #pg.wt-w-sm .wt-cart{position:static;max-height:none}
 .wt-bellw .notif-badge[hidden],.wt-bellw .notif-dropdown[hidden]{display:none}
 .wt-bellw .notif-dropdown-head .btn-link{width:auto;padding:0 0 0 10px}
 .wt-bellw .notif-dropdown-head{display:flex;justify-content:space-between;align-items:center;white-space:nowrap}
+/* progress banner sits above the plant labels */
+.wt-scene .wt-runbar{position:relative;z-index:5}
+.wt-unit-own{display:block;width:100%;margin-top:6px}
