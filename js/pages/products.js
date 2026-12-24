@@ -605,7 +605,15 @@
   async function renderAbnormal() {
     const tbody = document.getElementById('products-tbody');
     tbody.innerHTML = window.UI.skeletonRows(7, 4);
+    // Paint this business's device copy at once, then repaint when the fresh list arrives.
+    try { await productIndex.hydrate(); } catch { /* no device copy */ }
+    if (state.status !== 'abnormal') return;
+    if (abnormalItems(state.search, state.categoryId) !== null) paintAbnormal();
     try { await productIndex.load(); } catch { /* use what is on the device */ }
+    if (state.status === 'abnormal') paintAbnormal();
+  }
+  function paintAbnormal() {
+    const tbody = document.getElementById('products-tbody');
     const list = abnormalItems(state.search, state.categoryId);
     if (list === null) { tbody.innerHTML = `<tr><td colspan="${canSeeCost() ? 9 : 8}">${window.UI.emptyStateHtml({ icon: 'alert', title: 'Could not load products', message: 'The product list is not ready yet. Press Refresh and try again.' })}</td></tr>`; return; }
     const pages = Math.max(1, Math.ceil(list.length / state.limit));
@@ -623,6 +631,13 @@
     const tbody = document.getElementById('products-tbody');
     const local = !!(opts && opts.local) && state.status !== 'archived';
     if (!local) { productIndex.invalidate(); stockCache.clear(); vstockCache.clear(); a4InvalidateEntries(); } // something changed (or first load): the device copy, stock and sticker data must reload
+    // Start the full list alongside the page request (not after it), and refresh the red notice as soon as it lands.
+    if (!local && state.status !== 'archived') {
+      productIndex.hydrate().then(() => {
+        paintAbnormalBanner(false);
+        return productIndex.load();
+      }).then(() => { if (state.status !== 'abnormal') paintAbnormalBanner(false); }).catch(() => {});
+    }
 
     if (local) {
       // Search / filter / page change answered from the in-memory list: no skeleton, no waiting.
@@ -660,7 +675,6 @@
       renderRows(data.items);
       window.UI.renderPagination(document.getElementById('pagination'), data, (p) => { state.page = p; fetchAndRender({ local: true }); });
       window.Permissions.applyPermissionGates(contentEl, window.AppShell.getUser());
-      if (state.status !== 'archived') productIndex.load(); // warm the device copy so the next search is instant
     } catch (err) {
       // No internet / server down: show the copy saved on this device (plus anything waiting to upload).
       await productIndex.load();
