@@ -58,6 +58,7 @@
 
   V.reports = async (pg) => {
     let token = 0, D = null, exportRows = null;
+    Object.assign(ST, { preset: 'today', cf: '', ct: '' });
     pg.innerHTML = `<div class="rp2">
       <div class="page-header"><div><h1>Reports</h1><p>See what is selling, what it earns and where the money is sitting.</p></div>
         <div class="page-actions"><button class="btn btn-secondary" id="rx" disabled>Export CSV</button><button class="btn btn-secondary" id="rp">Print</button></div></div>
@@ -69,7 +70,9 @@
     pg.querySelectorAll('[data-preset]').forEach((b) => b.onclick = () => { ST.preset = b.dataset.preset; pg.querySelectorAll('[data-preset]').forEach((x) => x.classList.toggle('active', x === b)); pg.querySelector('#fc').hidden = ST.preset !== 'custom'; if (ST.preset !== 'custom') load(); });
     const cd = () => { ST.cf = pg.querySelector('#cf').value; ST.ct = pg.querySelector('#ct').value; if (ST.cf) load(); };
     pg.querySelector('#cf').onchange = cd; pg.querySelector('#ct').onchange = cd;
-    pg.querySelectorAll('.tab-btn').forEach((b) => b.onclick = () => { ST.tab = b.dataset.tab; pg.querySelectorAll('.tab-btn').forEach((x) => x.classList.toggle('active', x === b)); draw(); });
+    pg.querySelectorAll('.tab-btn').forEach((b) => b.onclick = () => { ST.tab = b.dataset.tab; pg.querySelectorAll('.tab-btn').forEach((x) => x.classList.toggle('active', x === b));
+      if (ST.preset === 'today') { draw(); return; }
+      Object.assign(ST, { preset: 'today', cf: '', ct: '' }); pg.querySelectorAll('[data-preset]').forEach((x) => x.classList.toggle('active', x.dataset.preset === 'today')); pg.querySelector('#fc').hidden = true; load(); });
     pg.querySelector('#rp').onclick = () => window.print();
     pg.querySelector('#rx').onclick = () => { if (!exportRows) return; const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv(exportRows)], { type: 'text/csv' })); a.download = 'water-' + ST.tab + '-' + ymd(new Date()) + '.csv'; a.click(); toast.ok('Report exported'); };
 
@@ -110,8 +113,15 @@
       if (!D) return; const el = body; exportRows = null; pg.querySelector('#rx').disabled = true;
       ({ activity: tAct, sales: tSales, profit: tProfit, payments: tPay, expenses: tExp, stock: tStock, customers: tCust })[ST.tab](el);
       pg.querySelector('#rx').disabled = !exportRows;
+      paintProfit(el);
     }
 
+
+    /* green when money was made, red when it was lost */
+    function paintProfit(el) {
+      el.querySelectorAll('.kpi').forEach((k) => { const l = k.querySelector('.kpi-label'), v = k.querySelector('.kpi-value'); if (!l || !v || !/profit/i.test(l.textContent)) return; const t = v.textContent; if (!/[1-9]/.test(t)) return; k.classList.add(/-|\u2212|\(/.test(t) ? 'wt-loss' : 'wt-gain'); });
+      el.querySelectorAll('tbody tr').forEach((r) => { const a = r.cells[0], v = r.cells[1]; if (!a || !v || !/profit/i.test(a.textContent) || !/[1-9]/.test(v.textContent)) return; v.classList.add(/-|\u2212|\(/.test(v.textContent) ? 'wt-down' : 'wt-up'); });
+    }
 
     /* ---------------------------------------------------------------- BOTTLING, REFILLS & TANKS */
     function tAct(el) {

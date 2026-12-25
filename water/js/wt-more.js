@@ -67,39 +67,61 @@
   WT.stockSheet = ({ kind, id, name }) => sheet('Stock movements: ' + name, '<div id="sm"></div>', (d) => { const w = d.firstElementChild; w.style.maxWidth = '980px'; w.style.width = '96vw'; movementView($('#sm', d), { kind, id, pre: 'all', type: '', q: '', page: 1, fixed: true }); });
 
   /* ------------------------------ ALL SALES ------------------------------ */
-  const A = { pre: 'month', q: '', status: '', pay: '', kind: '', page: 1 };
+  const A = { pre: 'today', q: '', status: '', pay: '', kind: '', page: 1, size: 25 };
+  const APRE = [['today', 'Today'], ['yesterday', 'Yesterday'], ...PRE.slice(1)];
   async function allSales(pg) {
     let token = 0;
-    pg.innerHTML = `<div class="rp-filters wt-card"><div class="rp-frow"><div class="rp-lab">Period</div>${chips(PRE, A.pre, 'ap')}</div>
+    A.pre = 'today'; A.page = 1;
+    pg.innerHTML = `<div class="rp-filters wt-card"><div class="rp-frow"><div class="rp-lab">Period</div>${chips(APRE, A.pre, 'ap')}</div>
       <div class="rp-frow"><input id="aq" placeholder="Search receipt no, customer, product" value="${E(A.q)}" style="flex:1;min-width:200px">
       <select id="as"><option value="">All sales</option><option value="COMPLETED">Completed</option><option value="VOIDED">Voided</option></select>
       <select id="ay"><option value="">Any payment</option><option value="PAID">Paid in full</option><option value="CREDIT">On credit</option></select>
       <select id="ak"><option value="">Refill + bottled</option><option value="REFILL">Refill only</option><option value="BOTTLED">Bottled only</option></select>
+      <select id="an" aria-label="Entries per page">${[25, 50, 75].map((n) => `<option value="${n}" ${n === A.size ? 'selected' : ''}>${n} per page</option>`).join('')}</select>
       <button class="wt-btn sec" id="ax">${IC('download', 16)} CSV</button></div></div><div class="wt-grid" id="ak2"></div><div class="wt-card" style="overflow:auto" id="ab"></div><div id="ag"></div>`;
     $('#as', pg).value = A.status; $('#ay', pg).value = A.pay; $('#ak', pg).value = A.kind;
     wire(pg, 'ap', (k) => { A.pre = k; A.page = 1; load(); });
     let t; $('#aq', pg).oninput = (e) => { A.q = e.target.value; A.page = 1; clearTimeout(t); t = setTimeout(load, 350); };
     [['as', 'status'], ['ay', 'pay'], ['ak', 'kind']].forEach(([id, k]) => { $('#' + id, pg).onchange = (e) => { A[k] = e.target.value; A.page = 1; load(); }; });
-    let items = [];
-    const params = (pgNo, lim) => ({ ...qs(), ...range(A.pre), page: pgNo, limit: lim, ...(A.q && { search: A.q }), ...(A.status && { status: A.status }), ...(A.pay && { paymentStatus: A.pay }), ...(A.kind && { kind: A.kind }) });
+    $('#an', pg).onchange = (e) => { A.size = +e.target.value; A.page = 1; draw(); };
+    let items = [], all = [];
+    /* The server's date filter can leave out today's sales, so the period is applied here (newest sales come first). */
+    const bounds = () => { const t = new Date(); t.setHours(0, 0, 0, 0); const y = new Date(t); y.setDate(y.getDate() - 1); const e = new Date(t); e.setDate(e.getDate() + 1);
+      if (A.pre === 'yesterday') return [y, t]; const r = range(A.pre); return r.from ? [new Date(r.from), e] : [new Date(0), e]; };
+    async function fetchAll() {
+      const [from, to] = bounds(), out = [], p = { ...qs(), limit: 200, ...(A.q && { search: A.q }), ...(A.status && { status: A.status }), ...(A.pay && { paymentStatus: A.pay }), ...(A.kind && { kind: A.kind }) };
+      let sig = '';
+      for (let page = 1; page <= 60; page++) {
+        const { data } = await Api.get('/water/sales', { ...p, page }), it = data.items || list(data); if (!it.length) break;
+        const s = it.map((x) => x.id).join(); if (s === sig) break; sig = s; out.push(...it);
+        if (it.length < 200 || it.every((x) => new Date(x.soldAt) < from)) break;
+      }
+      return out.filter((x) => { const d = new Date(x.soldAt); return d >= from && d < to; }).sort((a, b) => new Date(b.soldAt) - new Date(a.soldAt));
+    }
     const kinds = (s) => [...new Set(s.lines.map((l) => l.kind))].map(nice).join(' + ');
     async function load() {
-      const my = ++token; $('#ab', pg).innerHTML = '<div class="skel"></div>';
+      const my = ++token;
       try {
-        const { data } = await Api.get('/water/sales', params(A.page, 50)); if (my !== token) return; items = data.items || list(data); const sm = data.summary || {};
-        $('#ak2', pg).innerHTML = kpi('Sales', fmt(sm.count || 0, 0), 'completed', '#1570ef') + kpi('Total', money(sm.total || 0), 'sold', '#12b76a') + kpi('Paid', money(sm.paid || 0), 'received', '#0e7c86') + kpi('On credit', money(sm.onCredit || 0), 'owed', '#f79009') + kpi('Refill / Bottled', money(sm.refill || 0), 'bottled ' + money(sm.bottled || 0), '#06aed4');
-        $('#ab', pg).innerHTML = items.length ? `<table class="wt-tbl" style="width:100%;border-collapse:collapse"><thead><tr style="text-align:left"><th>Date</th><th>Receipt</th><th>Customer</th><th>Items</th><th>Payment</th><th style="text-align:right">Total</th><th>Status</th></tr></thead><tbody>${items.map((s, i) => `<tr data-i="${i}" style="border-top:1px solid var(--line,#eee);cursor:pointer"><td>${dt(s.soldAt)}</td><td><b>${E(s.saleNo)}</b></td><td>${E(s.customer ? s.customer.name : 'Walk-in')}</td><td class="mut sm">${E(kinds(s))} · ${s.lines.length} line${s.lines.length === 1 ? '' : 's'}</td><td class="sm">${s.payments.map((p) => nice(p.method)).join(', ') || '-'}${s.onCredit > 0 ? ' <span class="chip warn">credit ' + money(s.onCredit) + '</span>' : ''}</td><td style="text-align:right"><b>${money(s.total)}</b></td><td><span class="chip ${s.status === 'VOIDED' ? 'bad' : 'ok'}">${nice(s.status)}</span></td></tr>`).join('')}</tbody></table>` : empty('receipt', 'No sales found', 'Try another period or clear the search.');
-        $('#ag', pg).innerHTML = pager(A.page, data.pages || 1); pg.querySelectorAll('[data-pg]').forEach((b) => b.onclick = () => { A.page += +b.dataset.pg; load(); });
-        pg.querySelectorAll('#ab tr[data-i]').forEach((r) => r.onclick = () => detail(items[+r.dataset.i]));
+        const rows = await fetchAll(); if (my !== token) return; all = rows; draw();
       } catch (e) { if (my === token) $('#ab', pg).innerHTML = empty('alert', 'Could not load sales', E(e.message || '')); }
     }
-    $('#ax', pg).onclick = async () => { try { const { data } = await Api.get('/water/sales', params(1, 200)); const r = data.items || []; save('water-all-sales.csv', csv([['Date', 'Receipt', 'Customer', 'Type', 'Total', 'Paid', 'On credit', 'Payments', 'Status']].concat(r.map((s) => [new Date(s.soldAt).toISOString(), s.saleNo, s.customer ? s.customer.name : 'Walk-in', kinds(s), s.total, s.paid, s.onCredit, s.payments.map((p) => p.method + ' ' + p.amount).join('; '), s.status])))); } catch (e) { toast.err(e.message || 'Export failed'); } };
+    function draw() {
+        const ok = all.filter((s) => s.status !== 'VOIDED'), add = (f) => ok.reduce((a, s) => a + (+f(s) || 0), 0), net = (s) => (s.netTotal != null ? s.netTotal : s.total);
+        const known = ok.every((s) => s.grossProfit != null || s.cost != null), profit = Math.round(add((s) => (s.grossProfit != null ? s.grossProfit : net(s) - s.cost)) * 100) / 100;
+        const pages = Math.max(1, Math.ceil(all.length / A.size)); A.page = Math.min(A.page, pages); items = all.slice((A.page - 1) * A.size, A.page * A.size);
+        $('#ak2', pg).innerHTML = kpi('Sales', fmt(ok.length, 0), 'completed', '#1570ef') + kpi('Total', money(add(net)), 'sold', '#7c3aed') + kpi('Paid', money(add((s) => s.paid)), 'received', '#0e7c86') + kpi('On credit', money(add((s) => s.onCredit)), 'owed', '#f79009')
+          + kpi(known && profit < 0 ? 'Loss' : 'Profit', known ? `<span class="${profit < 0 ? 'wt-down' : 'wt-up'}">${money(profit)}</span>` : '-', known ? 'sales less cost' : 'not available for your role', !known ? '#94a3b8' : profit < 0 ? '#dc2626' : '#16a34a');
+        $('#ab', pg).innerHTML = items.length ? `<table class="wt-tbl" style="width:100%;border-collapse:collapse"><thead><tr style="text-align:left"><th>Date</th><th>Receipt</th><th>Customer</th><th>Items</th><th>Payment</th><th style="text-align:right">Total</th><th>Status</th></tr></thead><tbody>${items.map((s, i) => `<tr data-i="${i}" style="border-top:1px solid var(--line,#eee);cursor:pointer"><td>${dt(s.soldAt)}</td><td><b>${E(s.saleNo)}</b></td><td>${E(s.customer ? s.customer.name : 'Walk-in')}</td><td class="mut sm">${E(kinds(s))} · ${s.lines.length} line${s.lines.length === 1 ? '' : 's'}</td><td class="sm">${s.payments.map((p) => nice(p.method)).join(', ') || '-'}${s.onCredit > 0 ? ' <span class="chip warn">credit ' + money(s.onCredit) + '</span>' : ''}</td><td style="text-align:right"><b>${money(s.total)}</b></td><td><span class="chip ${s.status === 'VOIDED' ? 'bad' : 'ok'}">${nice(s.status)}</span></td></tr>`).join('')}</tbody></table>` : empty('receipt', 'No sales found', 'Try another period or clear the search.');
+        $('#ag', pg).innerHTML = pager(A.page, pages); pg.querySelectorAll('[data-pg]').forEach((b) => b.onclick = () => { A.page += +b.dataset.pg; draw(); });
+        pg.querySelectorAll('#ab tr[data-i]').forEach((r) => r.onclick = () => detail(items[+r.dataset.i]));
+    }
+    $('#ax', pg).onclick = async () => { try { const r = await fetchAll(); save('water-all-sales.csv', csv([['Date', 'Receipt', 'Customer', 'Type', 'Total', 'Paid', 'On credit', 'Payments', 'Status']].concat(r.map((s) => [new Date(s.soldAt).toISOString(), s.saleNo, s.customer ? s.customer.name : 'Walk-in', kinds(s), s.total, s.paid, s.onCredit, s.payments.map((p) => p.method + ' ' + p.amount).join('; '), s.status])))); } catch (e) { toast.err(e.message || 'Export failed'); } };
     load();
   }
   function detail(s) {
     sheet('Sale ' + s.saleNo, `<p class="mut">${dt(s.soldAt)} · ${E(s.customer ? s.customer.name : 'Walk-in')} · <span class="chip ${s.status === 'VOIDED' ? 'bad' : 'ok'}">${nice(s.status)}</span></p>
       <table style="width:100%;border-collapse:collapse"><thead><tr style="text-align:left"><th>Item</th><th style="text-align:right">Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Total</th></tr></thead><tbody>${s.lines.map((l) => `<tr style="border-top:1px solid var(--line,#eee)"><td><b>${E(l.name)}</b><div class="mut sm">${nice(l.kind)}${l.kind === 'REFILL' ? ' · ' + L(l.litres) + ' L' : l.cartons ? ' · ' + l.cartons + ' carton' + (l.cartons > 1 ? 's' : '') + (l.looseUnits ? ' + ' + l.looseUnits : '') : ''}</div></td><td style="text-align:right">${fmt(l.quantity, 0)}</td><td style="text-align:right">${money(l.unitPrice)}</td><td style="text-align:right">${money(l.total)}</td></tr>`).join('')}</tbody></table>
-      <div class="wt-sum" style="margin-top:12px"><div class="row"><span>Total</span><b>${money(s.total)}</b></div>${s.discount > 0 ? `<div class="row"><span>Discount</span><b>-${money(s.discount)}</b></div>` : ''}${s.payments.map((p) => `<div class="row"><span>${nice(p.method)}${p.reference ? ' · ' + E(p.reference) : ''}</span><b>${money(p.amount)}</b></div>`).join('')}${s.onCredit > 0 ? `<div class="row"><span>On credit</span><b>${money(s.onCredit)}</b></div>` : ''}${s.cost != null ? `<div class="row"><span>Cost</span><b>${money(s.cost)}</b></div><div class="row"><span>Profit</span><b>${money(s.grossProfit)}</b></div>` : ''}</div>${s.voided ? `<p class="mut">Voided: ${E(s.voided.reason || '')}</p>` : ''}${s.note ? `<p class="mut">Note: ${E(s.note)}</p>` : ''}`);
+      <div class="wt-sum" style="margin-top:12px"><div class="row"><span>Total</span><b>${money(s.total)}</b></div>${s.discount > 0 ? `<div class="row"><span>Discount</span><b>-${money(s.discount)}</b></div>` : ''}${s.payments.map((p) => `<div class="row"><span>${nice(p.method)}${p.reference ? ' · ' + E(p.reference) : ''}</span><b>${money(p.amount)}</b></div>`).join('')}${s.onCredit > 0 ? `<div class="row"><span>On credit</span><b>${money(s.onCredit)}</b></div>` : ''}${s.cost != null ? `<div class="row"><span>Cost</span><b>${money(s.cost)}</b></div><div class="row"><span>Profit</span><b class="${s.grossProfit < 0 ? 'wt-down' : 'wt-up'}">${money(s.grossProfit)}</b></div>` : ''}</div>${s.voided ? `<p class="mut">Voided: ${E(s.voided.reason || '')}</p>` : ''}${s.note ? `<p class="mut">Note: ${E(s.note)}</p>` : ''}`);
   }
 
   /* ------------------------------ Reports: add the "All sales" tab ------------------------------ */
