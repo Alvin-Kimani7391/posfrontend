@@ -385,6 +385,10 @@
       window.PharmacyDesk.bindSeg(contentEl);
       if (state.view === 'new-sale') renderNewSaleView();
     }
+    if (restoredMode === 'WHOLESALE' && isWsBiz() && !isOfflineNow()) { // the business profile arrived after the cart was restored
+      restoredMode = '';
+      if (state.mode === 'RETAIL' && !state.cart.length && parked.WHOLESALE.cart.length) { setMode('WHOLESALE'); return; }
+    }
     if (isWsBiz() && !modeExplicit && state.mode === 'RETAIL' && !state.cart.length && !isOfflineNow()) { setMode('WHOLESALE'); return; }
     if (isWs() && !ws.ready) ensureWsReady().then(() => { if (isWs() && state.view === 'new-sale') renderNewSaleView(); });
   }
@@ -453,6 +457,58 @@
 
   document.addEventListener('DOMContentLoaded', init);
 
+  /* ================================================================== *
+   * CART CACHE - the cart survives a logout, expired session, refresh or closed tab.
+   * Kept per user on this device. Writes are batched off the selling path (one timer, no work per scan).
+   * ================================================================== */
+  const CART_TTL = 48 * 60 * 60 * 1000;
+  let cartCacheKey = ''; // fixed at start-up: the user is already gone from storage when a logout unloads the page
+  let cartTimer = null;
+  let cartSaved = false; // only remove a cache this tab has written or restored (an idle second tab must not wipe it)
+  let restoredMode = '';
+
+  function scheduleCartSave() {
+    if (cartCacheKey && !cartTimer) cartTimer = setTimeout(persistCart, 300);
+  }
+
+  function persistCart() {
+    clearTimeout(cartTimer); cartTimer = null;
+    if (!cartCacheKey) return;
+    try {
+      const live = { cart: state.cart, customer: state.customer, cartDiscount: state.cartDiscount, key: checkoutKey, lastAdded: state.lastAdded };
+      const modes = { ...parked, [state.mode]: live };
+      if (!modes.RETAIL.cart.length && !modes.WHOLESALE.cart.length && !state.pendingMpesa) {
+        if (cartSaved) { localStorage.removeItem(cartCacheKey); cartSaved = false; }
+        return;
+      }
+      localStorage.setItem(cartCacheKey, JSON.stringify({ at: Date.now(), mode: state.mode, whId: ws.whId, modes, dueDate: state.dueDate, pendingMpesa: state.pendingMpesa, splitDraft: state.splitDraft }));
+      cartSaved = true;
+    } catch { /* storage full or blocked: selling carries on */ }
+  }
+
+  function restoreCart() {
+    try {
+      const user = window.Storage.getUser() || window.AppShell.getUser() || {};
+      const uid = user._id || user.id || user.email;
+      if (!uid) return;
+      cartCacheKey = `pos.cart.${uid}`;
+      const c = JSON.parse(localStorage.getItem(cartCacheKey) || 'null');
+      if (!c || !c.modes || Date.now() - c.at > CART_TTL) return;
+      ['RETAIL', 'WHOLESALE'].forEach((m) => { const b = c.modes[m]; if (b && Array.isArray(b.cart)) parked[m] = b; });
+      if (c.whId) ws.whId = c.whId;
+      cartSaved = true;
+      restoredMode = c.mode === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL';
+      // Open in the mode the cart was in (wholesale only when it is available right now).
+      if (parked[restoredMode].cart.length && (restoredMode === 'RETAIL' || (isWsBiz() && !isOfflineNow()))) { state.mode = restoredMode; modeExplicit = true; }
+      loadMode(state.mode);
+      state.dueDate = c.dueDate || '';
+      state.pendingMpesa = c.pendingMpesa || null;
+      state.splitDraft = c.splitDraft || null;
+      const n = parked.RETAIL.cart.length + parked.WHOLESALE.cart.length;
+      if (n) window.UI.toast.success(`Your cart was restored (${n} product${n === 1 ? '' : 's'})`);
+    } catch { /* a damaged cache never blocks the till */ }
+  }
+
   async function init() {
     contentEl = window.AppShell.mount({ title: 'Sales' });
     if (!contentEl) return;
@@ -461,6 +517,9 @@
 
     // Retail or wholesale? Uses the cached business profile, so the till paints without waiting on the network.
     chooseInitialMode();
+    restoreCart();
+    window.addEventListener('pagehide', persistCart);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) persistCart(); });
     contentEl.innerHTML = pageSkeleton();
     bindTopbar();
     refreshModeUi();
@@ -480,6 +539,11 @@
     }
     // Paint the till first; the shift / payment flags / cash drawer load in the background.
     renderNewSaleView();
+    if (state.cart.length) { // restored cart: bring back batch and medicine tags
+      const repaint = () => { if (state.view === 'new-sale') renderCart(); };
+      if (window.BatchTill) window.BatchTill.ensure(state.cart).then(repaint).catch(() => {});
+      if (window.PharmacyTill && window.PharmacyTill.active()) window.PharmacyTill.ensure(state.cart.map((l) => l.product).filter(Boolean)).then(repaint).catch(() => {});
+    }
     try { const v = new URLSearchParams(window.location.search).get('view'); if (v === 'history' || v === 'held') contentEl.querySelector(`.pz-tab[data-view="${v}"]`)?.click(); } catch { /* ignore */ }
     loadShift().catch(() => {});
     setTimeout(warmLists, 1200); // fetch the first page of history + held sales quietly, so both open instantly
@@ -1542,6 +1606,7 @@
   }
 
   function renderCustomerButton() {
+    scheduleCartSave();
     const b = $('pick-customer-btn');
     if (!b) return;
     const needCust = isWs() && !!ws.settings.requireCustomerForWholesale;
@@ -2889,6 +2954,7 @@
   }
 
   function renderTotals() {
+    scheduleCartSave(); // every cart, discount and quantity change ends up here
     const foot = $('pz-cart-foot');
     if (!foot) return;
     const { subtotal, itemDiscountTotal, tax, itemCount, total } = computeTotals();
@@ -4534,6 +4600,7 @@
     const d = $('cart-discount-input');
     if (d) d.value = '';
     renderCart();
+    persistCart(); // at once: a sold or cleared cart must never come back
   }
 
   /**

@@ -36,11 +36,12 @@
   function show(left) {
     if (!bar) {
       bar = document.createElement('div'); bar.id = 'wt-lowbar';
-      bar.innerHTML = '<div class="lb-t"><b>PURIFY WATER NOW</b><span id="lb-s"></span></div><a class="lb-go" href="#/plant">Go to plant floor</a><button class="lb-x" aria-label="Hide for 10 minutes">Hide 10 min</button>';
+      bar.innerHTML = '<div class="lb-t"><b>PURIFY WATER NOW</b><span id="lb-s"></span></div><a class="lb-go" href="#/plant">Go to plant floor</a><button type="button" class="lb-x" aria-label="Close this alert">&times;</button>';
       document.body.appendChild(bar); bar.querySelector('.lb-x').onclick = () => { snooze = Date.now() + 10 * 60000; hide(); };
     }
     bar.querySelector('#lb-s').textContent = left <= 0 ? 'The clean tank is EMPTY. Purify water before selling or bottling.' : 'Only ' + fmtL(left) + ' L left in the clean tank (50 L or less). Purify water now.';
     bar.style.display = 'flex'; document.body.classList.add('wt-low');
+    document.body.style.setProperty('--lowh', bar.offsetHeight + 'px'); /* page moves down by the real alert height */
   }
   function hide() { if (bar) bar.style.display = 'none'; document.body.classList.remove('wt-low'); }
   window.addEventListener('load', () => { setTimeout(check, 2500); setInterval(check, 20000); });

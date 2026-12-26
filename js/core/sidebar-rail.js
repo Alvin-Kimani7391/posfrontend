@@ -86,6 +86,60 @@
     wait.observe(document.body, { childList: true, subtree: true });
   }
 
+  /* Hover to peek: a COLLAPSED sidebar opens while the mouse is over it and closes when it leaves.
+   * It floats over the page (negative margin), so nothing behind it moves or re-measures.
+   * An expanded sidebar is never touched, and the saved preference never changes. */
+  function hoverPeek() {
+    const desktop = window.matchMedia('(min-width: 960px) and (hover: hover) and (pointer: fine)');
+    const body = document.body;
+    let peeked = ''; // the collapsed class we lifted
+    let openTimer = null;
+    let closeTimer = null;
+
+    const st = document.createElement('style');
+    st.textContent = `@media (min-width: 960px) {
+      body .app-shell .sidebar { transition: width .18s ease, margin-right .18s ease, box-shadow .18s ease; }
+      body.rail-peek .app-shell .sidebar, body.rail-peek-out .app-shell .sidebar { z-index: 200; }
+      body.rail-peek .app-shell .sidebar { margin-right: calc(76px - var(--sidebar-width)); box-shadow: 8px 0 28px rgba(0,0,0,.18); }
+      body.rail-peek.hw-skin .app-shell .sidebar { margin-right: -176px; }
+      body.rail-peek:not(.hw-skin)[data-page^="hx-"] .app-shell .sidebar, body.rail-peek.hx-skin:not(.hw-skin) .app-shell .sidebar { margin-right: -174px; }
+    }`;
+    document.head.appendChild(st);
+
+    function open() {
+      const cls = body.classList.contains('hw-skin') ? 'hw-collapsed' : 'sidebar-rail';
+      if (peeked || !body.classList.contains(cls)) return;
+      peeked = cls;
+      clearTimeout(closeTimer);
+      body.classList.remove('rail-peek-out', cls);
+      body.classList.add('rail-peek');
+    }
+    function close() {
+      clearTimeout(openTimer);
+      if (!peeked) return;
+      body.classList.add(peeked, 'rail-peek-out');
+      body.classList.remove('rail-peek');
+      peeked = '';
+      closeTimer = setTimeout(() => body.classList.remove('rail-peek-out'), 200);
+    }
+    const inSidebar = (el) => !!(el && el.closest && el.closest('.app-shell .sidebar'));
+
+    document.addEventListener('pointerover', (e) => {
+      if (e.pointerType !== 'mouse' || !desktop.matches || !inSidebar(e.target) || inSidebar(e.relatedTarget)) return;
+      clearTimeout(openTimer);
+      openTimer = setTimeout(open, 60); // a mouse just passing by does not open it
+    });
+    document.addEventListener('pointerout', (e) => {
+      if (inSidebar(e.target) && !inSidebar(e.relatedTarget)) close();
+    });
+    window.addEventListener('blur', close);
+    // Clicking Collapse / Expand while peeking keeps the sidebar open for good (runs before the button's own handler).
+    document.addEventListener('click', (e) => {
+      if (e.target.closest && e.target.closest('.sidebar-rail-toggle, #hw-collapse')) close();
+    }, true);
+  }
+  hoverPeek();
+
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
   else start();
 })();
