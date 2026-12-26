@@ -397,6 +397,8 @@
     .fp-x:hover{background:var(--color-surface-2,rgba(127,127,127,.12))}
     .fp-search{padding:10px 14px 6px}
     .fp-search input{width:100%;height:46px;font-size:16px}
+    .fp-search .bg-search-wrap{display:block;width:100%}
+    .scanner-overlay{z-index:10050}
     .fp-multi{display:flex;align-items:center;gap:8px;padding:0 14px 8px;font-size:12.5px;color:var(--color-text-secondary,#64748b);cursor:pointer}
     .fp-list{overflow:auto;padding:4px 8px 8px;min-height:140px;flex:1;overscroll-behavior:contain}
     .fp-row{display:flex;align-items:center;gap:12px;width:100%;text-align:left;border:1px solid transparent;background:transparent;color:inherit;font:inherit;padding:10px 12px;border-radius:12px;cursor:pointer}
@@ -426,6 +428,41 @@
    * opts: { onSelect({product, variant}), has(entry) -> quantity already on the purchase (0 when none) }
    * Returns { close() }.
    */
+  /* Blue "Latest batch" line (same as Inventory and Sales): the newest batch number already recorded for this product. */
+  const lbCache = new Map();
+  async function latestBatchOf(pid, vid) {
+    const branchId = (window.AppShell.getActiveBranchId && window.AppShell.getActiveBranchId()) || undefined;
+    let reached = false;
+    try {
+      const { data } = await window.Api.get('/batches', { branchId, productId: pid, limit: 100 }, { fresh: true });
+      reached = true;
+      const rows = (data.items || []).filter((b) => !vid || !b.variantId || String(b.variantId) === String(vid));
+      rows.sort((a, b) => new Date(b.receivedAt || b.createdAt) - new Date(a.receivedAt || a.createdAt));
+      if (rows.length && rows[0].batchNumber) return String(rows[0].batchNumber);
+    } catch (e) { /* no permission / offline: try the movement notes */ }
+    try {
+      const { data } = await window.Api.get('/inventory/movements', { branchId, productId: pid, limit: 50 }, { fresh: true });
+      reached = true;
+      for (const m of data.items || []) {
+        if (!(Number(m.quantity) > 0) || (vid && m.variantId && String(m.variantId._id || m.variantId) !== String(vid))) continue;
+        const r = /Batch:?\s+([^·\[\]]+?)\s*(?:·|\[|$)/i.exec(String(m.reason || ''));
+        if (r && r[1].trim()) return r[1].trim();
+      }
+    } catch (e) { /* ignore */ }
+    return reached ? '' : null;
+  }
+  const lbHtml = (pid, vid) => `<div data-lastbatch="${window.UI.escapeHtml(`${pid}|${vid || ''}`)}" style="color:#2563eb;font-size:12.5px;font-weight:700;margin:0 0 4px">Latest batch: checking…</div>`;
+  function fillLatestBatches(root) { // runs after drawing, never blocks typing
+    root.querySelectorAll('[data-lastbatch]').forEach((el) => {
+      const key = el.dataset.lastbatch; const [pid, vid] = key.split('|');
+      let hit = lbCache.get(key);
+      if (!hit || Date.now() - hit.at > 60000) { hit = { at: Date.now(), p: latestBatchOf(pid, vid) }; lbCache.set(key, hit); }
+      hit.p.then((v) => {
+        if (v === null) { el.style.display = 'none'; lbCache.delete(key); } else el.textContent = v ? `Latest batch: ${v}` : 'Latest batch: none recorded yet';
+      });
+    });
+  }
+
   function openFastPicker(opts) {
     fpStyle(); fpWarm();
     const money = window.UI.formatMoney;
@@ -450,6 +487,27 @@
     const countEl = el.querySelector('.fp-count');
     const browseBtn = el.querySelector('[data-browse]');
     keepBox.checked = keepOpen;
+    const canScan = !!(window.BarcodeGuard && window.BarcodeScanner);
+    if (canScan) window.BarcodeGuard.attachSearchScan(input, { title: 'Scan product barcode', onCode: (code) => scanCode(code) });
+
+    /** A scanned barcode with exactly one matching product is added straight away. */
+    async function scanCode(code) {
+      if (closed) return;
+      const t = String(code).trim().toLowerCase();
+      input.value = code; search(code);
+      const my = seq;
+      const hits = () => entries.filter((e) => [e.variant && e.variant.barcode, e.variant && e.variant.sku, e.product.barcode, e.product.sku].some((x) => x && String(x).trim().toLowerCase() === t));
+      let found = hits();
+      if (!found.length) {
+        try {
+          const rows = await fpServerSearch(code);
+          if (closed || my !== seq) return;
+          entries = fpEntries(rows, code); active = 0; paint(); found = hits();
+        } catch (e) { if (!closed && my === seq) window.UI.toast.error('Could not check that barcode. Check your connection.'); return; }
+      }
+      if (found.length === 1) select(entries.indexOf(found[0]));
+      else if (!found.length) window.UI.toast.info(`No product has barcode ${code}`);
+    }
     if (window.ProductPicker && typeof window.ProductPicker.open === 'function') browseBtn.hidden = false;
 
     const recents = () => (lsGet(FP_RECENT_KEY(), []) || []).filter((r) => r && r.product && r.product._id);
@@ -548,7 +606,11 @@
       if (!el.contains(ev.target)) return;
       if (ev.key === 'ArrowDown') { ev.preventDefault(); setActive(active + 1); }
       else if (ev.key === 'ArrowUp') { ev.preventDefault(); setActive(active - 1); }
-      else if (ev.key === 'Enter' && ev.target === input) { ev.preventDefault(); if (entries.length) select(active); else if (term && !failed) { search(term); } }
+      else if (ev.key === 'Enter' && ev.target === input) { ev.preventDefault();
+        const typed = input.value.trim(); // a USB / Bluetooth scanner presses Enter before the list has caught up
+        if (/^\d{6,}$/.test(typed)) { scanCode(typed); return; }
+        if (typed !== term) search(typed);
+        if (entries.length) select(active); else if (term && !failed) { search(term); } }
     }
     document.addEventListener('keydown', onKey, true);
 
@@ -561,7 +623,8 @@
     browseBtn.addEventListener('click', () => { close(); try { window.ProductPicker.open({ onSelect: opts.onSelect }); } catch (e) { window.UI.toast.error('Could not open the full list'); } });
 
     search('');
-    requestAnimationFrame(() => { if (!closed) input.focus(); });
+    if (opts.scan && canScan) input.parentNode.querySelector('.bg-search-scan').click();
+    else requestAnimationFrame(() => { if (!closed) input.focus(); });
     return { close };
   }
 
@@ -1554,6 +1617,7 @@
         </div>
         ${wantsBatchRows(i) ? `
           <div class="text-xs text-muted" style="margin-top:var(--space-2)">Supplier batch details (quantities must add up to ${qtyOf(i)})</div>
+          ${lbHtml(i.productId, i.variantId)}
           <div data-batches="${idx}"></div>
           <button type="button" class="btn btn-ghost btn-sm" data-add-batch="${idx}">${window.Icons.get('plus')} Add batch</button>` : ''}
         ${needsSerial(i) ? `
@@ -1572,6 +1636,7 @@
       footerHtml: `<button class="btn btn-secondary" data-action="cancel">Cancel</button><button class="btn btn-primary" data-action="confirm" id="rcv-confirm">Receive goods</button>`,
     });
 
+    fillLatestBatches(modal);
     // batch rows state: idx -> [{ batchNumber, quantity, expiryDate, manufacturingDate }]
     const batches = {};
     function renderBatches(idx) {
@@ -2003,6 +2068,7 @@
           <div class="pc-list" id="purchase-items"></div>
           <div class="pc-bar">
             <button type="button" class="btn btn-primary" id="add-item-btn">${window.Icons.get('plus')} Add product</button>
+            <button type="button" class="btn btn-secondary" id="scan-item-btn">📷 Scan barcode</button>
             <span class="pc-hint">Choose the supplier first. Products you add are saved to that supplier and appear automatically next time - you only type quantities. Progress is saved as you type.</span>
           </div>
           <div id="pc-fill-note"></div>
@@ -2249,6 +2315,7 @@
           <span class="text-xs text-muted">Lowers what you pay the supplier. The product's cost and selling price are not changed.</span></div>
         ${trackB(it) ? `<div class="pc-grid" style="margin-top:8px;padding:10px;border:1px dashed var(--color-border,#e2e8f0);border-radius:10px">
           <div class="field"><label>Supplier batch number <span style="color:#d93025">*</span></label>
+            ${lbHtml(it.product._id, it.variant && it.variant._id)}
             <input class="input" type="text" maxlength="60" autocomplete="off" value="${esc(it.batchNo || '')}" placeholder="e.g. LOT-2411" data-field="batchNo" data-idx="${i}" /></div>
           ${trackE(it) ? `<div class="field"><label>Expiry date <span style="color:#d93025">*</span></label>
             <input class="input" type="date" value="${esc(it.expiry || '')}" data-field="expiry" data-idx="${i}" /></div>` : ''}
@@ -2291,6 +2358,7 @@
       }
       toolsEl.hidden = items.length < 2;
       list.innerHTML = items.map(cardHtml).join('');
+      fillLatestBatches(list);
       refreshCalc();
       if (items.some((it) => !it._flagsOk)) hydrateFlags().then((changed) => { if (changed && modal.isConnected) { const open = items.map((x) => x._open); renderItems(); items.forEach((x, k) => { x._open = open[k]; }); } }).catch(() => {});
       if (focusIdx != null) {
@@ -2424,10 +2492,13 @@
     modal.querySelector('#vat-rate').addEventListener('input', (e) => { vat.rate = Number(e.target.value) || 0; refreshCalc(); persistSoon(); });
 
     /* ---------- add product ---------- */
-    modal.querySelector('#add-item-btn').addEventListener('click', () => {
+    modal.querySelector('#scan-item-btn').addEventListener('click', () => addProducts(true));
+    modal.querySelector('#add-item-btn').addEventListener('click', () => addProducts(false));
+    function addProducts(scan) {
       if (!supId) { window.UI.toast.error('Choose the supplier first'); supSel.focus(); return; }
       if (!vat.mode) { window.UI.toast.error('Choose the VAT option before adding products'); modal.querySelector('#vat-mode').focus(); return; }
       openFastPicker({
+        scan,
         has: (e) => { const k = `${e.product._id}|${e.variant ? e.variant._id : ''}`; const hit = items.find((x) => itemKey(x) === k); return hit ? hit.quantity : 0; },
         onSelect: ({ product, variant }) => {
           const probe = newItem(product, variant, 1);
@@ -2446,7 +2517,7 @@
           if (!mem) window.UI.toast.info(`${product.name} saved under ${supName()} - it will appear next time`);
         },
       });
-    });
+    }
 
     const openNewSupplier = () => openQuickSupplier((sup, l) => {
       supSel.innerHTML = `<option value="">Choose supplier…</option>${l.map((x) => `<option value="${x._id}">${esc(x.name)}</option>`).join('')}`;
@@ -2532,7 +2603,9 @@
         const pr = planOf.get(it);
         const discounted = pr && pr.t < pr.t0;
         // exact amount owed: VAT-inclusive entries, and any line the supplier discounted, are solved to the cent (the difference travels in the line's discount field)
-        if (vat.mode === 'INCLUSIVE' || discounted) exactInclusiveLine(line, pr ? pr.t / 100 : packPrice(it) * it.quantity);
+        // ALWAYS solved to the cent (also ex-VAT / no-VAT): 400 for 11 pieces is 36.3636... per piece, which the server rounds to cents
+          // and the total drifted (399.96 / 400.07). The few cents travel in the line's discount field so the line total is exactly what was typed.
+          exactInclusiveLine(line, pr ? pr.t / 100 : Math.round(splitPrice(packPrice(it), vat.mode, rate).inclVat * it.quantity * 100) / 100);
         if (it.priceUpdate) {
           line.updatePrices = true; line.sellingPrice = it.priceUpdate.sellingPrice; line.defaultDiscount = it.priceUpdate.discount;
           // the backend sets cost = amount owed / pieces, which would bake the supplier discount into the cost: put it back afterwards

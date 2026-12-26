@@ -4,16 +4,18 @@
  * Cross-origin: only well-known CDNs (icons/fonts/scanner lib), stale-while-revalidate.
  * Place in the SAME folder as dashboard.html (the site root). Bump VERSION on every deploy.
  */
-const VERSION = 'v6.7.3-water-realistic-bottling';
+const VERSION = 'v6.8.8-water-colour';
 /** What changed in this release. The page shows these lines in the update prompt and again once, after the update is applied.
  *  Edit this list togethser with VERSION on every deploy. */
 const NOTES = [
+  'Water: coloured stat cards, All sales opens on today with profit and page size, reports open on today, no click loaders',
   'Water: new Hold Sales tab (park, resume, delete) and offline sales now stay visible in Sales history with Pending / Synced labels',
   'Water offline: sales and bottling batches made without internet are labelled Offline, receipts are provisional, and a clear alert lists everything uploaded when the internet is back',
   'Water: Sales history has All / Online / Offline filters; receiving stock, material purchases and tank adjustments also work offline',
   'Water: set an offline PIN (6 to 8 digits) and unlock the plant floor with it when the internet is down',
   'Water: offline is detected instantly; receive, purify, bottle, sell and set prices keep working and upload later',
   'Water: the update window is smaller and scrolls on normal screens',
+  'Water: collapsible sidebar, full view and full screen on Sales, and a new notification menu',
   'Six Star Water now works offline: sign in, receive water, purify, bottle and sell without internet; everything uploads when the internet is back',
   'Water: new Stock movements page (bottled products, raw materials and water in tanks, in and out with balances)',
   'Water: Reports now has an All sales tab with search, filters, totals and full sale details',
@@ -40,7 +42,7 @@ const CDN_HOSTS = /^(cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net|unpkg\.com|fonts\
 // Missing files are skipped (all
 // Settled), so listing a file that does not exist is harmless.
 const PRECACHE = [
-  'water/', 'water/index.html', 'water/manifest.webmanifest', 'water/css/wt-fix.css', 'water/css/wt-hub.css', 'water/css/wt-offline.css', 'water/css/wt-v2.css', 'water/css/wt.css', 'water/js/wt-app.js', 'water/js/wt-art.js', 'water/js/wt-extra.js', 'water/js/wt-fix.js', 'water/js/wt-hub.js', 'water/js/wt-icons.js', 'water/js/wt-more.js', 'water/js/wt-hold.js', 'water/js/wt-offline.js', 'water/js/wt-ops.js', 'water/js/wt-pages.js', 'water/js/wt-pwa.js', 'water/js/wt-reports.js', 'water/js/wt-sales.js', 'water/js/wt-v2.js', 'js/core/wt-offline-login.js', 'js/core/report-tools.js', 'js/core/receipt-view.js', 'js/core/charts.js', 'login.html',
+  'water/', 'water/index.html', 'water/manifest.webmanifest', 'water/css/wt-fix.css', 'water/css/wt-mobile.css', 'water/css/wt-phone.css', 'water/css/wt-colors.css', 'water/js/wt-mobile.js', 'water/js/wt-phone.js', 'water/css/wt-hub.css', 'water/css/wt-offline.css', 'water/css/wt-v2.css', 'water/css/wt.css', 'water/css/wt-shell.css', 'water/js/wt-shell.js', 'water/js/wt-units.js', 'water/js/wt-catalogue.js', 'water/js/wt-app.js', 'water/js/wt-art.js', 'water/js/wt-extra.js', 'water/js/wt-fix.js', 'water/js/wt-hub.js', 'water/js/wt-icons.js', 'water/js/wt-more.js', 'water/js/wt-hold.js', 'water/js/wt-offline.js', 'water/js/wt-ops.js', 'water/js/wt-pages.js', 'water/js/wt-pwa.js', 'water/js/wt-reports.js', 'water/js/wt-sales.js', 'water/js/wt-v2.js', 'js/core/wt-offline-login.js', 'js/core/report-tools.js', 'js/core/receipt-view.js', 'js/core/charts.js', 'login.html',
   'js/pages/hx-settings.js', 'js/pages/wholesale-reports.js', 'js/core/welcome-splash.js', 'js/pages/hx-operations.js', 'js/pages/payables.js', 'js/pages/reports-allsales.js', 'js/pages/wholesale.js', 'js/pages/warehouses.js', 'js/pages/billing.js', 'js/pages/wholesale-sales.js', 'js/pages/crm-compat.js', 'js/pages/crm.js',
   'js/core/barcode-guard.js', 'js/core/unit-conversion-kit.js', 'js/pages/purchase-returns.js', 'js/pages/add-product-guard.js', 'js/pages/sales-stockfix.js', 'js/pages/inventory-offline.js',
   'css/mobile-app.css', 'js/core/mobile-tables.js',

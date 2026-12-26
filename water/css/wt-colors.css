@@ -1,0 +1,87 @@
+/* Six Star Water: colour layer. Loaded LAST. */
+
+/* ---- stat cards: fully coloured on laptop and phone ---- */
+.wt .wt-kpi .wt-card,.wt-sheet .wt-kpi .wt-card{border:0;color:#fff;background:linear-gradient(145deg,var(--c,#1570ef),color-mix(in srgb,var(--c,#1570ef) 74%,#000))}
+.wt .wt-kpi .wt-card :is(span,small,b),.wt-sheet .wt-kpi .wt-card :is(span,small,b){color:#fff}
+.wt-kpi .wt-card .chip{background:rgba(255,255,255,.22)}
+/* amber is darkened so white figures stay readable */
+.wt-kpi .wt-card[style*="#ffb21f"]{--c:#c27803!important}
+@media (max-width:860px){.wt .wt-kpi .wt-card{border-radius:16px;min-height:92px;padding:12px}}
+
+/* ---- report figures: one solid colour per meaning ---- */
+.wt .rp2 .kpi{--tone:#1570ef;border:0;background:linear-gradient(145deg,var(--tone),color-mix(in srgb,var(--tone) 74%,#000));color:#fff}
+.wt .rp2 .kpi::before{display:none}
+.wt .rp2 .kpi-success{--tone:#15803d}.wt .rp2 .kpi-warning{--tone:#b45309}.wt .rp2 .kpi-danger{--tone:#c62828}
+.wt .rp2 .kpi-info{--tone:#0e7490}.wt .rp2 .kpi-neutral{--tone:#475569}
+.wt .rp2 .kpi :is(.kpi-label,.kpi-value,.kpi-value span,.kpi-sub,.kpi-icon,.kpi-foot){color:#fff}
+/* profit and loss: light card so the figure itself can be green or red */
+.wt .rp2 .kpi.wt-gain{background:#dcfce7;box-shadow:inset 0 0 0 1px #86efac}
+.wt .rp2 .kpi.wt-loss{background:#fee2e2;box-shadow:inset 0 0 0 1px #fca5a5}
+.wt .rp2 .kpi.wt-gain :is(.kpi-label,.kpi-sub,.kpi-icon,.kpi-foot){color:#14532d}
+.wt .rp2 .kpi.wt-loss :is(.kpi-label,.kpi-sub,.kpi-icon,.kpi-foot){color:#7f1d1d}
+.wt .rp2 .kpi.wt-gain :is(.kpi-value,.kpi-value span){color:#15803d}
+.wt .rp2 .kpi.wt-loss :is(.kpi-value,.kpi-value span){color:#c62828}
+.wt .rp2 td.wt-up,.wt .wt-up{color:#15803d}.wt .rp2 td.wt-down,.wt .wt-down{color:#c62828}
+.wt-sheet .wt-up{color:#15803d}.wt-sheet .wt-down{color:#c62828}
+.wt-sheet .wt-sum .wt-up{color:#4ade80}.wt-sheet .wt-sum .wt-down{color:#fca5a5}
+
+/* ---- All sales: colour on the left edge only ---- */
+.wt #ak2{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
+.wt #ak2>.wt-card{background:#fff;border-left:5px solid var(--c);padding:12px 14px;display:flex;flex-direction:column;gap:2px}
+.wt #ak2>.wt-card span{color:#5b6b7a;font-size:12.5px;font-weight:600}
+.wt #ak2>.wt-card b{font-size:21px;font-weight:800;overflow-wrap:anywhere}
+.wt #ak2>.wt-card small{color:#6b7280}
+.wt #ak2>.wt-card b .wt-up{color:#15803d;font:inherit}.wt #ak2>.wt-card b .wt-down{color:#c62828;font:inherit}
+
+/* ---- phone tank cards: white card, only the water level is coloured ---- */
+@media (max-width:860px){
+  .wt .wtm-v i u{position:absolute;left:0;right:0;top:0;background:#7c3aed;text-decoration:none}
+  .wt .wtm-tank.low .wtm-v i{background:#dc2626}
+  .wt .wtm-tank.low{background:#fff;border-color:#e3e7ee}
+}
+
+/* ---- laptop: bring the figures back while a tank is open ---- */
+.wt .wt-statbtn{margin:0 0 10px}.wt .wt-statbtn[hidden]{display:none}
+@media (max-width:860px){.wt .wt-statbtn{display:none}}
+
+/* ---- no click or page loaders ---- */
+.wt-bar,.wt-clk:after,.wt .skel,.wt-sheet .skel,.wt .rp2 .skeleton,.wt .spinner,.wt-sheet .spinner,.wt-extload{display:none!important}
+
+/* ---- low water alert: X in the corner ---- */
+#wt-lowbar{z-index:80;padding-right:64px}
+#wt-lowbar .lb-x{position:absolute;right:12px;top:calc(10px + env(safe-area-inset-top));width:40px;height:40px;padding:0;display:grid;place-items:center;font-size:24px;line-height:1;border-radius:50%}
+body.wt-low .wt-main{padding-top:0}
+body.wt-low #app{padding-top:var(--lowh,96px)}
+@media (max-width:860px){
+  #wt-lowbar{padding-right:56px}
+  #wt-lowbar .lb-x{right:8px;width:36px;height:36px;padding:0;font-size:22px}
+  body.wt-low .wt .wt-main:has(.wt-ext){height:calc(100dvh - var(--lowh,122px))}
+}
+.hwp-float .hwp-x{margin-left:-4px}
+
+/* ---- bottling result: .wt-done is also a one-line banner elsewhere, so stack it here ---- */
+.wt-bot .wt-done,.wt-bot .wt-done *{box-sizing:border-box}
+.wt-bot .wt-done{display:block;width:100%;max-width:520px;margin:14px auto 0;padding:20px;text-align:center;border:0;border-radius:20px;background:#fff}
+.wt-bot .wt-done h2{margin:10px 0 4px;font-size:clamp(18px,5.2vw,24px);line-height:1.25;overflow-wrap:anywhere}
+.wt-bot .wt-done p{margin:0 0 14px;font-size:14px;line-height:1.45;overflow-wrap:anywhere}
+.wt-bot .wt-done .chk{width:64px;height:64px}
+.wt-bot .wt-done .chk,.wt-bot .wt-done .chk *{color:#fff!important}
+.wt-bot .wt-done .chk svg{width:38px;height:38px}
+.wt-bot .wt-done .wt-f{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;text-align:left}
+.wt-bot .wt-done .wt-f label{display:block;margin-bottom:5px;font-size:13px}
+.wt-bot .wt-done :is(input:not([type=checkbox]),select){box-sizing:border-box;width:100%;min-width:0;min-height:50px;font-size:16px;border-radius:12px;padding:0 14px}
+.wt-bot .wt-done .wt-qc{margin:14px 0 0;background:#f1f5f9}
+.wt-bot .wt-done .wt-qc .wt-row{display:flex;gap:10px;align-items:center}
+.wt-bot .wt-done>.wt-btn{width:100%;margin-top:14px;display:flex;align-items:center;justify-content:center;gap:8px;white-space:normal}
+.wt-bot .wt-done .wt-dbtn{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;margin-top:6px}
+.wt-bot .wt-done .wt-dbtn .wt-btn{width:100%;display:flex;align-items:center;justify-content:center;gap:8px}
+
+@media (max-width:860px){
+  .wt-bot{display:block;overflow-y:auto;overscroll-behavior:contain;padding:calc(10px + env(safe-area-inset-top)) 10px calc(16px + env(safe-area-inset-bottom))}
+  .wt-bot .bx{box-sizing:border-box;max-width:560px;margin:0 auto;padding:12px;border-radius:18px;backdrop-filter:none}
+  .wt-bot .hd h2{font-size:17px;overflow-wrap:anywhere}.wt-bot .hd p{font-size:13px}
+  .wt-bot .wt-done{margin-top:4px;padding:18px 14px}
+  /* once the result is showing, the animation makes way for it */
+  .wt-bot:has(#fin .wt-done) :is(.scn,.prog,.cnt){display:none}
+}
+.wt-bot .hd h2{color:#fff}

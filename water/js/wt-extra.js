@@ -14,9 +14,6 @@
   const wrap = (fn) => (...a) => { busy(1); cache.clear(); const p = fn(...a); p.then(() => { cache.clear(); busy(-1); }, () => busy(-1)); return p; };
   Api.post = wrap(rawPost); Api.put = wrap(rawPut); if (rawDel) Api.delete = wrap(rawDel);
   window.WT.core.busy = busy;
-  /* every click shows feedback straight away: button spinner + top bar until the work finishes */
-  document.addEventListener('click', (e) => { const t = e.target.closest('button,.wt-tile,.wt-nav a,.pr,.cu,.rf,.sl,.ex,.cl,.pb,.fg,.wt-act,[data-id]'); if (!t || t.disabled) return; t.classList.add('wt-clk'); busy(1); setTimeout(() => busy(-1), 450); }, true);
-
   /* ---------- MATERIALS: add material + buy stock ---------- */
   const UNITS = ['piece', 'litre', 'kg', 'g', 'ml', 'set', 'other'];
   const origMat = V.materials;

@@ -49,7 +49,13 @@
     const o = Object.assign({ params: () => ({}), ttl: 30000, hydrate: false, serveStale: false }, opts || {});
     const st = { rows: [], full: false, key: '', at: 0, dirty: true, loading: null, codes: null, codesFor: null, hydrated: false };
     let hydrating = null;
-    const keyOf = () => JSON.stringify(o.params() || {});
+    // Every saved list is tagged with the business it belongs to, so one account can never be shown another's products.
+    const owner = () => {
+      const u = (window.Storage && window.Storage.getUser()) || {};
+      const b = u.businessId || u.business;
+      return String((b && b._id) || b || u._id || u.id || 'none');
+    };
+    const keyOf = () => `${owner()}|${JSON.stringify(o.params() || {})}`;
     const low = (s) => String(s == null ? '' : s).toLowerCase();
 
     function hay(p) {
@@ -82,6 +88,7 @@
         }
         full = pages <= MAX_PAGES;
       }
+      if (key !== keyOf()) return; // the account changed while downloading
       st.rows = rows; st.full = full; st.key = key; st.at = Date.now(); st.dirty = false; st.codes = null;
       if (st.full) idb.set(key, { rows, at: st.at });
     }
@@ -89,6 +96,7 @@
     /** No internet / server error: fall back to the copy saved on this device so search never goes dead. */
     async function restore() {
       const key = keyOf();
+      if (st.key && st.key !== key) { st.rows = []; st.full = false; st.codes = null; } // never fall back to another account's list
       if (!st.rows.length) {
         const saved = await idb.get(key).catch(() => null);
         if (saved && saved.rows && saved.rows.length) { st.rows = saved.rows; st.full = true; }

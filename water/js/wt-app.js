@@ -69,9 +69,10 @@
   V.plant = async (pg) => {
     const d = await loadDash();
     if (!P.tanks.length) { pg.innerHTML = `<div class="wt-card"><h3>No tanks yet</h3><p class="mut">Set up your tanks to see the live plant.</p><a class="wt-btn" href="#/setup">Set up plant</a></div>`; return; }
-    pg.innerHTML = `<div class="wt-kpi" id="kpi">${kpiHtml(d)}</div><div id="alr" style="margin-bottom:10px;display:flex;gap:6px;flex-wrap:wrap">${alertsHtml(d)}</div>
+    pg.innerHTML = `<button type="button" class="wt-btn sec wt-statbtn" id="stb" hidden></button><div class="wt-kpi" id="kpi">${kpiHtml(d)}</div><div id="alr" style="margin-bottom:10px;display:flex;gap:6px;flex-wrap:wrap">${alertsHtml(d)}</div>
       <div class="wt-scene" id="scene"></div>
       <div class="wt-dock">${[['receive', 'truck', 'Receive water', 'Tanker delivery in'], ['transfer', 'swap', 'Transfer', 'Move between tanks'], ['purify', 'flask', 'Purify', 'Raw to clean water'], ['quality', 'shield', 'Quality release', 'Test & release batches']].map(([id, ic, t, s]) => `<button class="wt-act" data-m="${id}"><span class="ic">${IC(ic, 24, 1.7)}</span><span><b>${t}</b><small>${s}</small></span>${id === 'quality' && (d.stats || {}).qcPendingBatches ? `<em class="bdg">${d.stats.qcPendingBatches}</em>` : ''}</button>`).join('')}</div><div id="panel"></div>`;
+    $('#stb').onclick = () => { P.stats = !P.stats; showStats(); };
     P.box = $('#scene'); P.sig = ''; drawScene(true);
     pg.querySelectorAll('.wt-act').forEach((b) => b.onclick = () => openPanel(P.mode === b.dataset.m ? null : b.dataset.m));
     openPanel(P.mode);
@@ -94,9 +95,17 @@
   const proj = (t, delta, heldDelta) => { const cur = Math.max(0, Math.min(t.capacityLitres, t.currentLitres + delta)); return { ...t, currentLitres: cur, percentFull: t.capacityLitres ? cur / t.capacityLitres * 100 : 0, heldLitres: Math.max(0, (t.heldLitres || 0) + (heldDelta || 0)) }; };
   const ghost = (pairs, ms) => P.tanks.forEach((t) => { const p = pairs.find((x) => String(x[0]) === String(t.id)); A.updateTank(P.box, p ? proj(t, p[1], p[2]) : t, ms == null ? 500 : ms); });
   const unghost = () => P.tanks.forEach((t) => A.updateTank(P.box, t, 700));
+  /** Phone: the figures always stay. Laptop: they fold away while a tank or task is open, with a button to bring them back. */
+  const wide = matchMedia('(min-width:861px)');
+  function showStats() {
+    const k = $('#kpi'), al = $('#alr'), b = $('#stb'), busyPanel = !!P.mode && wide.matches, show = !busyPanel || !!P.stats;
+    if (k) k.style.display = show ? '' : 'none'; if (al) al.style.display = show ? 'flex' : 'none';
+    if (b) { b.hidden = !busyPanel; b.textContent = P.stats ? 'Hide stats' : 'Show stats'; }
+  }
+  wide.addEventListener('change', showStats);
   function openPanel(mode) {
     P.mode = mode; document.querySelectorAll('.wt-act').forEach((b) => b.classList.toggle('on', b.dataset.m === mode)); const el = $('#panel'); if (!el) return; A.stopFlow(); unghost();
-    const compact = !!mode, k = $('#kpi'), al = $('#alr'); P.box.classList.toggle('compact', compact); if (k) k.style.display = compact ? 'none' : ''; if (al) al.style.display = compact ? 'none' : 'flex';
+    const compact = !!mode; P.box.classList.toggle('compact', compact); showStats();
     if (!mode) { el.innerHTML = ''; markSel(); return; }
     ({ receive, transfer, purify, quality: (e) => renderQuality(e, true), tank: tankPanel })[mode](el); window.scrollTo({ top: 0, behavior: 'smooth' });
   }

@@ -23,7 +23,7 @@
   var sw = window.navigator.serviceWorker;
 
   var reg = null, current = null, waiting = null, waitingInfo = null;
-  var ov = null, floatEl = null, installEl = null, deferred = null;
+  var dismissed = null, ov = null, floatEl = null, installEl = null, deferred = null;
   var accepted = false, idleTimer = null, listeners = [], progress = null;
 
   var ls = {
@@ -73,7 +73,7 @@
     ov = el('div', 'hwp-ov');
     ov.innerHTML =
       '<div class="hwp-card" role="dialog" aria-modal="true" aria-labelledby="hwp-t">' +
-      '<div class="hwp-head"><div class="hwp-ico">' + ICON_REFRESH + '</div><div style="flex:1;min-width:0"><h3 id="hwp-t">Update ready</h3><p>A newer version of the water workspace is downloaded.</p></div></div>' +
+      '<div class="hwp-head"><div class="hwp-ico">' + ICON_REFRESH + '</div><div style="flex:1;min-width:0"><h3 id="hwp-t">Update ready</h3><p>A newer version of the water workspace is downloaded.</p></div><button type="button" class="hwp-x" data-a="dismiss" aria-label="Close">&times;</button></div>' +
       '<div class="hwp-body">' +
       '<div class="hwp-vers"><span class="hwp-ver">' + esc(pretty(from)) + '</span><span class="hwp-arrow">&rarr;</span><span class="hwp-ver new">' + esc(pretty(to)) + '</span></div>' +
       (notes.length ? '<ul class="hwp-notes">' + notes.map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('') + '</ul>' : '') +
@@ -83,7 +83,7 @@
       '</div>';
     ov.addEventListener('click', function (e) {
       var b = e.target.closest && e.target.closest('[data-a]'); if (!b) { if (e.target === ov && !accepted) later(); return; }
-      if (b.getAttribute('data-a') === 'later') later(); else apply();
+      var a = b.getAttribute('data-a'); if (a === 'dismiss') dismiss(); else if (a === 'later') later(); else apply();
     });
     document.body.appendChild(ov);
     var now = ov.querySelector('[data-a="now"]'); if (now) now.focus();
@@ -101,12 +101,15 @@
 
   function later() { accepted = false; closeModal(); showFloat(); }
 
+  /** The X: stop showing the update notice for this version until the app is opened again. */
+  function dismiss() { dismissed = (waitingInfo && waitingInfo.version) || ''; accepted = false; clearInterval(idleTimer); idleTimer = null; closeModal(); closeFloat(); }
+
   function showFloat() {
     if (floatEl || !waiting || !document.body) return;
     floatEl = el('div', 'hwp-float');
     floatEl.setAttribute('role', 'status');
-    floatEl.innerHTML = '<div class="t"><b>Update ready</b><span>' + esc(pretty(waitingInfo && waitingInfo.version)) + ' is waiting. Finish your sale, then update.</span></div><button type="button" class="hwp-btn p" data-a="open">Update</button>';
-    floatEl.addEventListener('click', function (e) { if (e.target.closest('[data-a="open"]')) showModal(); });
+    floatEl.innerHTML = '<div class="t"><b>Update ready</b><span>' + esc(pretty(waitingInfo && waitingInfo.version)) + ' is waiting. Finish your sale, then update.</span></div><button type="button" class="hwp-btn p" data-a="open">Update</button><button type="button" class="hwp-x" data-a="x" aria-label="Close">&times;</button>';
+    floatEl.addEventListener('click', function (e) { if (e.target.closest('[data-a="x"]')) dismiss(); else if (e.target.closest('[data-a="open"]')) showModal(); });
     document.body.appendChild(floatEl);
   }
 
@@ -134,6 +137,7 @@
     ask(worker).then(function (info) {
       waitingInfo = info || { version: '' };
       emit('update', { from: current && current.version, to: waitingInfo.version, notes: waitingInfo.notes || [] });
+      if (dismissed !== null && dismissed === ((waitingInfo && waitingInfo.version) || '')) return;
       if (busyReason() && document.querySelector('.wt-sheet,.modal-backdrop')) showFloat(); // do not cover a payment window
       else showModal();
     });

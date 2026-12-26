@@ -68,16 +68,19 @@
         } else {
           // Retail, or the wholesale price once this sale holds >= MOQ of the product (same rule as the server).
           priced = window.Wholesale ? window.Wholesale.resolve(p, v, qtyMap.get(String(p._id))) : { unit: v ? v.sellingPrice : p.sellingPrice, priceType: 'RETAIL' };
-          unit = cents(priced.unit);
+          unit = priced.bundle ? cents(priced.unitInt) : cents(priced.unit);
         }
         qty = Number(it.quantity);
         disc = cents(it.discount);
+        // MOQ bundle: the cents between (rounded-up unit price x qty) and the exact bundle total are taken off as a discount, so the line total is exact
+        const bundleAdj = priced.bundle ? Math.max(0, Math.round(unit * qty) - Math.round(priced.unit * 100 * qty)) : 0;
+        disc += bundleAdj;
         const rate = p.taxRate || 0;
         const c = lineCalc(unit, qty, disc, rate, inclusive);
         if (disc > c.gross) fail(`Discount on ${p.name} is more than the line total.`);
         // an offer applied by the till (promoApplied) is the owner's own preset, like a standing product discount; the server re-checks it against the offers that were running
         const preset = Math.min(Math.max(Math.round(cents(p.defaultDiscount) * factor * qty), it.promoApplied ? disc : 0), c.gross);
-        const manual = disc - preset;
+        const manual = disc - preset - bundleAdj;
         if (manual > 1 && maxPct < 100 && manual > Math.round((c.gross * maxPct) / 100)) fail(`Discount on ${p.name} is above the ${maxPct}% limit for offline sales.`);
         const unitExtra = pu ? { unitId: String(pu._id), unitName: pu.name || 'pack', unitFactor: factor } : {};
         items.push({ productId: p._id, variantId: v ? v._id : undefined, name: nameOf(p, v) + (pu ? ` (${pu.name || 'pack'})` : ''), ...unitExtra, quantity: qty, unitPriceCents: unit, priceType: priced.priceType, discountCents: disc, taxRate: rate, taxAmountCents: c.tax, totalCents: c.total });

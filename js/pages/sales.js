@@ -385,6 +385,10 @@
       window.PharmacyDesk.bindSeg(contentEl);
       if (state.view === 'new-sale') renderNewSaleView();
     }
+    if (restoredMode === 'WHOLESALE' && isWsBiz() && !isOfflineNow()) { // the business profile arrived after the cart was restored
+      restoredMode = '';
+      if (state.mode === 'RETAIL' && !state.cart.length && parked.WHOLESALE.cart.length) { setMode('WHOLESALE'); return; }
+    }
     if (isWsBiz() && !modeExplicit && state.mode === 'RETAIL' && !state.cart.length && !isOfflineNow()) { setMode('WHOLESALE'); return; }
     if (isWs() && !ws.ready) ensureWsReady().then(() => { if (isWs() && state.view === 'new-sale') renderNewSaleView(); });
   }
@@ -453,6 +457,58 @@
 
   document.addEventListener('DOMContentLoaded', init);
 
+  /* ================================================================== *
+   * CART CACHE - the cart survives a logout, expired session, refresh or closed tab.
+   * Kept per user on this device. Writes are batched off the selling path (one timer, no work per scan).
+   * ================================================================== */
+  const CART_TTL = 48 * 60 * 60 * 1000;
+  let cartCacheKey = ''; // fixed at start-up: the user is already gone from storage when a logout unloads the page
+  let cartTimer = null;
+  let cartSaved = false; // only remove a cache this tab has written or restored (an idle second tab must not wipe it)
+  let restoredMode = '';
+
+  function scheduleCartSave() {
+    if (cartCacheKey && !cartTimer) cartTimer = setTimeout(persistCart, 300);
+  }
+
+  function persistCart() {
+    clearTimeout(cartTimer); cartTimer = null;
+    if (!cartCacheKey) return;
+    try {
+      const live = { cart: state.cart, customer: state.customer, cartDiscount: state.cartDiscount, key: checkoutKey, lastAdded: state.lastAdded };
+      const modes = { ...parked, [state.mode]: live };
+      if (!modes.RETAIL.cart.length && !modes.WHOLESALE.cart.length && !state.pendingMpesa) {
+        if (cartSaved) { localStorage.removeItem(cartCacheKey); cartSaved = false; }
+        return;
+      }
+      localStorage.setItem(cartCacheKey, JSON.stringify({ at: Date.now(), mode: state.mode, whId: ws.whId, modes, dueDate: state.dueDate, pendingMpesa: state.pendingMpesa, splitDraft: state.splitDraft }));
+      cartSaved = true;
+    } catch { /* storage full or blocked: selling carries on */ }
+  }
+
+  function restoreCart() {
+    try {
+      const user = window.Storage.getUser() || window.AppShell.getUser() || {};
+      const uid = user._id || user.id || user.email;
+      if (!uid) return;
+      cartCacheKey = `pos.cart.${uid}`;
+      const c = JSON.parse(localStorage.getItem(cartCacheKey) || 'null');
+      if (!c || !c.modes || Date.now() - c.at > CART_TTL) return;
+      ['RETAIL', 'WHOLESALE'].forEach((m) => { const b = c.modes[m]; if (b && Array.isArray(b.cart)) parked[m] = b; });
+      if (c.whId) ws.whId = c.whId;
+      cartSaved = true;
+      restoredMode = c.mode === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL';
+      // Open in the mode the cart was in (wholesale only when it is available right now).
+      if (parked[restoredMode].cart.length && (restoredMode === 'RETAIL' || (isWsBiz() && !isOfflineNow()))) { state.mode = restoredMode; modeExplicit = true; }
+      loadMode(state.mode);
+      state.dueDate = c.dueDate || '';
+      state.pendingMpesa = c.pendingMpesa || null;
+      state.splitDraft = c.splitDraft || null;
+      const n = parked.RETAIL.cart.length + parked.WHOLESALE.cart.length;
+      if (n) window.UI.toast.success(`Your cart was restored (${n} product${n === 1 ? '' : 's'})`);
+    } catch { /* a damaged cache never blocks the till */ }
+  }
+
   async function init() {
     contentEl = window.AppShell.mount({ title: 'Sales' });
     if (!contentEl) return;
@@ -461,6 +517,9 @@
 
     // Retail or wholesale? Uses the cached business profile, so the till paints without waiting on the network.
     chooseInitialMode();
+    restoreCart();
+    window.addEventListener('pagehide', persistCart);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) persistCart(); });
     contentEl.innerHTML = pageSkeleton();
     bindTopbar();
     refreshModeUi();
@@ -480,6 +539,11 @@
     }
     // Paint the till first; the shift / payment flags / cash drawer load in the background.
     renderNewSaleView();
+    if (state.cart.length) { // restored cart: bring back batch and medicine tags
+      const repaint = () => { if (state.view === 'new-sale') renderCart(); };
+      if (window.BatchTill) window.BatchTill.ensure(state.cart).then(repaint).catch(() => {});
+      if (window.PharmacyTill && window.PharmacyTill.active()) window.PharmacyTill.ensure(state.cart.map((l) => l.product).filter(Boolean)).then(repaint).catch(() => {});
+    }
     try { const v = new URLSearchParams(window.location.search).get('view'); if (v === 'history' || v === 'held') contentEl.querySelector(`.pz-tab[data-view="${v}"]`)?.click(); } catch { /* ignore */ }
     loadShift().catch(() => {});
     setTimeout(warmLists, 1200); // fetch the first page of history + held sales quietly, so both open instantly
@@ -1369,7 +1433,9 @@
     const W = window.Wholesale;
     if (!W || !W.featureOn() || !r.product.wholesaleEnabled || !(Number(r.product.moq) > 0)) return '';
     const wp = W.priceOf(r.product, r.variant);
-    return wp === null ? '' : `<small>${fm(wp)} from ${r.product.moq}</small>`;
+    if (wp === null) return '';
+    const bt = W.bundleText ? W.bundleText(r.product, r.variant) : null;
+    return `<small>${bt || `${fm(wp)} from ${r.product.moq}`}</small>`;
   }
 
   /** Neutral grey placeholder in the shape of the till (search + product list on the left, ticket on the right). */
@@ -1540,6 +1606,7 @@
   }
 
   function renderCustomerButton() {
+    scheduleCartSave();
     const b = $('pick-customer-btn');
     if (!b) return;
     const needCust = isWs() && !!ws.settings.requireCustomerForWholesale;
@@ -2677,8 +2744,30 @@
     schedulePromoQuote();
   }
 
+  /* Cart row extras: 3-dots sits between the line number and the barcode; the wholesale sentence gets one full line. */
+  function ensureTicketStyle() {
+    if (document.getElementById('pz-ticket-style')) return;
+    const st = document.createElement('style'); st.id = 'pz-ticket-style';
+    st.textContent = `
+      #pz-root { --pz-left-cols: 52px minmax(0, 1fr) 112px; --pz-price-col: 112px; }
+      #pz-root[data-mode="WHOLESALE"] { --pz-left-cols: 52px minmax(0, 1fr) 176px; }
+      #pz-root.pz-bc { --pz-left-cols: 52px 150px minmax(0, 1fr) 120px; --pz-price-col: 120px; }
+      #pz-root.pz-bc[data-mode="WHOLESALE"] { --pz-left-cols: 52px 150px minmax(0, 1fr) 176px; }
+      #pz-root .pz-tr .pz-c-no { display: flex; align-items: center; justify-content: space-between; }
+      #pz-root .pz-tr .pz-c-no .qe-dots { margin: 0; flex: none; }
+      #pz-root:not(.pz-wide) .pz-tr .pz-c-no { display: none; }
+      #pz-root .pz-idline { display: flex; align-items: center; gap: 4px; }
+      #pz-root .pz-idline:empty, #pz-root.pz-wide .pz-idline .qe-dots { display: none; }
+      #pz-root:not(.pz-wide) .pz-idline .qe-dots { width: 26px; height: 22px; margin: 0; flex: none; }
+      #pz-root .pz-wsnote { grid-column: 1 / -1; min-width: 0; font-size: 12px; line-height: 1.3; color: var(--color-text-muted); }
+      #pz-root.pz-wide .pz-tr.pz-has-note { grid-template-rows: 1fr auto; }
+      #pz-root.pz-wide .pz-wsnote { padding: 0 var(--space-4) 6px calc(100% - var(--pz-right-w) - var(--space-4) - var(--pz-price-col)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }`;
+    document.head.appendChild(st);
+  }
+
   /* One row per product: Products half (# | Barcode | Name | Price) and Cart half (Qty | Discount | Subtotal | x) */
   function renderTicket(flashKey) {
+    ensureTicketStyle();
     const el = $('pz-ticket');
     if (!el) return;
     const foot = $('pz-products-foot');
@@ -2709,6 +2798,7 @@
       let priceCell;
       let nameExtra = '';
       let unitCell = '';
+      let wsNote = ''; // wholesale sentence: its own line under the row, from the price column across
       if (item.ws) {
         const u = wsUnitOf(item);
         const issue = wsStockIssue(item);
@@ -2720,20 +2810,23 @@
         if (window.PharmacyTill) nameExtra = window.PharmacyTill.tag(item.product._id, state.pharmacy);
         nameExtra += unitControlsHtml(item, i);
         if (window.BatchTill) nameExtra += window.BatchTill.tag(item, i);
-        const wholesaleHint = info.priceType === 'WHOLESALE'
-          ? 'wholesale price'
-          : (info.wholesale !== null && info.moq ? `wholesale ${fm(info.wholesale)} from ${info.moq}` : '');
-        const priceHint = item.overridePriceEnabled ? 'price changed' : (info.priceType === 'WHOLESALE' ? 'wholesale price' : (item.autoDiscount ? 'product discount' : wholesaleHint));
+        const plain = (t) => String(t).replace(/\.00\b/g, '');
+        if (!item.overridePriceEnabled) {
+          if (info.priceType === 'WHOLESALE') wsNote = info.breakdown ? `Wholesale price applied: ${plain(info.breakdown)}` : `Wholesale price applied: ${plain(fm(unit))} each`;
+          else if (info.wholesale !== null && info.moq) wsNote = `Wholesale price: ${plain(info.bundleText || `${fm(info.wholesale)} from ${info.moq}`)}`;
+        }
+        const priceHint = item.overridePriceEnabled ? 'price changed' : (info.priceType !== 'WHOLESALE' && item.autoDiscount ? 'product discount' : '');
         priceCell = canOverride
-          ? `<input type="number" class="pb-priceinp ${item.overridePriceEnabled ? 'changed' : ''}" data-action="price" data-idx="${i}" inputmode="decimal" step="0.01" min="0" value="${unit}" aria-label="Selling price" title="Tap to change the selling price for this sale" />${priceHint ? `<small>${priceHint}</small>` : ''}`
-          : `@ ${fm(unit)}${priceHint ? `<small>${priceHint}</small>` : ''}`;
+          ? `<input type="number" class="pb-priceinp ${item.overridePriceEnabled ? 'changed' : ''}" data-action="price" data-idx="${i}" inputmode="decimal" step="0.01" min="0" value="${round2(unit)}" aria-label="Selling price" title="Tap to change the selling price for this sale" />${priceHint ? `<small>${esc(priceHint)}</small>` : ''}`
+          : `@ ${fm(unit)}${priceHint ? `<small>${esc(priceHint)}</small>` : ''}`;
       }
+      const dots = item.ws ? '' : qeDots(item.product, item.variant);
       return `
-        <div class="pz-tr ${cls}" data-idx="${i}" data-key="${esc(k)}">
+        <div class="pz-tr ${cls}${wsNote ? ' pz-has-note' : ''}" data-idx="${i}" data-key="${esc(k)}">
           <div class="pz-left">
-            <span class="pz-c-no">${i + 1}</span>
+            <span class="pz-c-no">${i + 1}${dots}</span>
             <span class="pz-c-bc pz-mono">${esc(bc) || '-'}</span>
-            <span class="pz-c-name pz-name">${item.ws ? '' : qeDots(item.product, item.variant)}<span class="pz-nm">${esc(nameOf(item.product, item.variant))}</span>${nameExtra}${bc ? `<small class="pz-name-bc">${esc(bc)}</small>` : ''}</span>
+            <span class="pz-c-name pz-name"><span class="pz-nm">${esc(nameOf(item.product, item.variant))}</span>${nameExtra}<span class="pz-idline">${dots}${bc ? `<small class="pz-name-bc">${esc(bc)}</small>` : ''}</span></span>
             <span class="pz-c-price pz-price">${priceCell}</span>
           </div>
           <div class="pz-rgt">
@@ -2747,6 +2840,7 @@
             <div class="pz-c-sub pz-sub">${fm(preview.total)}</div>
             <button type="button" class="pz-c-x pz-x" data-action="remove" data-idx="${i}" aria-label="Remove item">${window.Icons.get('close')}</button>
           </div>
+          ${wsNote ? `<div class="pz-wsnote">${esc(wsNote)}</div>` : ''}
         </div>`;
     }).join('');
     el.scrollTop = scrollTop;
@@ -2821,7 +2915,7 @@
         const v = Number(pinp.value);
         if (line && pinp.value !== '' && Number.isFinite(v) && v >= 0) {
           const base = priceInfoOf(Object.assign({}, line, { overridePriceEnabled: false, overridePrice: null })).unit;
-          if (Math.abs(v - base) < 0.005) { line.overridePriceEnabled = false; line.overridePrice = null; }
+          if (Math.abs(v - base) <= 0.0051) { line.overridePriceEnabled = false; line.overridePrice = null; }
           else { line.overridePriceEnabled = true; line.overridePrice = round2(v); }
           syncAutoDiscount(line);
         }
@@ -2860,6 +2954,7 @@
   }
 
   function renderTotals() {
+    scheduleCartSave(); // every cart, discount and quantity change ends up here
     const foot = $('pz-cart-foot');
     if (!foot) return;
     const { subtotal, itemDiscountTotal, tax, itemCount, total } = computeTotals();
@@ -4505,6 +4600,7 @@
     const d = $('cart-discount-input');
     if (d) d.value = '';
     renderCart();
+    persistCart(); // at once: a sold or cleared cart must never come back
   }
 
   /**
