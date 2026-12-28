@@ -3166,7 +3166,7 @@
       if (want > 0 && want < total) dueAmount = want;
     }
     const resumeId = resumeMpesa ? mpesaMethodIdFor(state.pendingMpesa) : null;
-    const methods = (offlineNow ? OFFLINE_METHODS : METHODS).filter((m) => {
+    const methods = (offlineNow ? [...OFFLINE_METHODS.filter((m) => m.id !== 'SPLIT'), METHODS.find((m) => m.id === 'SPLIT')] : METHODS).filter((m) => {
       if (offlineNow) {
         if (m.id === 'MPESA_OFFLINE') return !!(offCaps.allowManualMpesa && offTill);
         if (m.id === 'BANK' || m.id === 'CARD') return !!offCaps.allowCard;
@@ -3568,15 +3568,15 @@
        part can go on Credit (needs a customer). M-PESA is confirmed for real (STK prompt or Till code) before the
        sale can be completed, so the cashier cannot "pretend" an M-PESA part. Draft survives closing the window. */
     function renderSplit() {
-      const mpesaAuto = !!(state.flags.mpesaEnabled || state.flags.mpesaManualEnabled);
+      const mpesaAuto = !offlineNow && !!(state.flags.mpesaEnabled || state.flags.mpesaManualEnabled); // STK / Till matching need the server
       const MP = mpesaAuto ? 'MPESA' : 'MOBILE_MONEY';
       const LM = {
         CASH: 'Cash', MPESA: 'M-PESA', MOBILE_MONEY: mpesaAuto ? 'Mobile money' : 'M-PESA / Mobile money',
         CARD: 'Card', BANK: 'Bank', CREDIT: 'Credit',
       };
       const ICO = { CASH: 'fa-money-bill-wave', MPESA: 'fa-mobile-screen-button', MOBILE_MONEY: 'fa-mobile-retro', CARD: 'fa-credit-card', BANK: 'fa-building-columns', CREDIT: 'fa-file-invoice-dollar' };
-      const PRESETS = [
-        { id: 'cash_mpesa', label: 'Cash + M-PESA', m: ['CASH', MP] },
+      let PRESETS = [
+        { id: 'cash_mpesa', label: offlineNow ? 'Cash + Mobile money' : 'Cash + M-PESA', m: ['CASH', MP] },
         { id: 'mpesa_credit', label: 'M-PESA + Credit', m: [MP, 'CREDIT'] },
         { id: 'cash_credit', label: 'Cash + Credit', m: ['CASH', 'CREDIT'] },
         { id: 'cash_card', label: 'Cash + Card', m: ['CASH', 'CARD'] },
@@ -3586,14 +3586,15 @@
         { id: 'cash_mpesa_credit', label: 'Cash + M-PESA + Credit', m: ['CASH', MP, 'CREDIT'] },
         { id: 'custom', label: 'Custom mix…', m: null },
       ];
+      if (offlineNow) PRESETS = PRESETS.filter((p) => p.id === 'cash_mpesa' || p.id === 'custom');
       const isMp = (l) => l.method === 'MPESA';
-      const PAYABLE = ['CASH', ...(mpesaAuto ? ['MPESA'] : []), 'MOBILE_MONEY', 'CARD', 'BANK', 'CREDIT'];
+      const PAYABLE = offlineNow ? ['CASH', 'MOBILE_MONEY'] : ['CASH', ...(mpesaAuto ? ['MPESA'] : []), 'MOBILE_MONEY', 'CARD', 'BANK', 'CREDIT'];
       let uid = 0;
       const mkLine = (method) => ({ id: ++uid, method, amount: '', tendered: '', ref: '', phone: state.customer?.phone || '', net: 'M-PESA', mode: state.flags.mpesaEnabled ? 'STK' : 'TILL', locked: false, confirmed: null });
 
       // The draft lives in state so closing / reopening the window (e.g. to pick a customer) keeps everything.
       let D = state.splitDraft;
-      if (!D || D.total !== total) {
+      if (!D || D.total !== total || (offlineNow && D.lines.some((l) => !PAYABLE.includes(l.method)))) {
         const p = PRESETS[0];
         D = state.splitDraft = { total, preset: p.id, lines: p.m.map(mkLine), mpesa: null, pendingRef: null };
       }
@@ -3753,7 +3754,7 @@
         panel.querySelector('#sp-preset').addEventListener('change', (e) => setPreset(e.target.value));
         panel.querySelector('#sp-add')?.addEventListener('click', () => {
           const have = new Set(D.lines.map((l) => l.method));
-          const next = ['CASH', MP, 'CARD', 'BANK', 'MOBILE_MONEY', 'CREDIT'].find((m) => !have.has(m) && (m !== 'MOBILE_MONEY' || true)) || 'CARD';
+          const next = ['CASH', MP, 'CARD', 'BANK', 'MOBILE_MONEY', 'CREDIT'].find((m) => PAYABLE.includes(m) && !have.has(m)) || (offlineNow ? 'MOBILE_MONEY' : 'CARD');
           D.lines.push(mkLine(next)); D.preset = 'custom'; draw();
         });
         panel.querySelectorAll('[data-sp-del]').forEach((b) => b.addEventListener('click', () => {
@@ -4682,7 +4683,7 @@
 
   function checkoutFast({ payload, ctid, change, canOffline }) {
     const snap = { cart: state.cart, customer: state.customer, cartDiscount: state.cartDiscount || 0, payments: state.payments, key: checkoutKey, lastAdded: state.lastAdded, dueDate: state.dueDate };
-    const cashOnly = state.payments.length === 1 && state.payments[0].method === 'CASH';
+    const cashOnly = state.payments.length > 0 && state.payments.every((p) => p.method === 'CASH' || p.method === 'MOBILE_MONEY');
     if (document.querySelector('.modal-backdrop')) window.UI.closeModal();
     resetCart(); // the till is free for the next customer from this moment
     if (change > 0) window.UI.toast.success(`Give change: ${fm(change)}`);
@@ -4793,7 +4794,7 @@
         try {
           ({ data } = await (window.LiquorTill && window.LiquorTill.active() ? window.LiquorTill.post('/sales', payload, { idempotencyKey: checkoutKey }) : window.Api.post('/sales', payload, { idempotencyKey: checkoutKey })));
         } catch (err) {
-          const cashOnly = state.payments.length === 1 && state.payments[0].method === 'CASH' && !state.pendingMpesa;
+          const cashOnly = state.payments.length > 0 && state.payments.every((p) => p.method === 'CASH' || p.method === 'MOBILE_MONEY') && !state.pendingMpesa;
           if (err.code === 'NETWORK_ERROR' && canOffline && cashOnly) {
             window.UI.toast.warning('Connection lost - saving this sale on the till');
             data = await saveOffline(ctid);
