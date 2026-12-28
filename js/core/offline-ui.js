@@ -11,8 +11,8 @@
   const Offline = (window.Offline = window.Offline || {});
   const UI = () => window.UI;
   const esc = (s) => UI().escapeHtml(s == null ? '' : String(s));
-  const onLogin = /login\.html$/.test(window.location.pathname);
-  const onOfflinePage = /offline\.html$/.test(window.location.pathname);
+  const onLogin = /(^|\/)(admin-)?login(\.html)?\/?$/.test(window.location.pathname);
+  const onOfflinePage = /(^|\/)offline(\.html)?\/?$/.test(window.location.pathname);
   let chip = null; let lockEl = null;
 
   /** Show/hide eye on every PIN / password field (set-PIN form, lock screen). password-toggle.js enhances fields added later too. */
@@ -108,6 +108,8 @@
       text = `OFFLINE${s.pending ? ` · ${s.pendingSales || s.pending} pending` : ''}${ready ? ' · Offline-ready' : ''}`;
     }
     else if (s.syncState === 'syncing') { tone = 'info'; text = `Syncing ${s.pending}…`; }
+    else if (s.syncState === 'device') { tone = 'bad'; text = 'Till not recognised: set it up again'; }
+    else if (!window.Storage.getAccessToken() && window.Storage.getOfflineSession()) { tone = 'warn'; text = `Back online: sign in to sync${s.pending ? ` (${s.pending})` : ''}`; }
     else if (s.pending && s.syncState === 'auth') { tone = 'warn'; text = 'Sign in to sync'; }
     else if (s.pending) { tone = 'warn'; text = `${s.pending} waiting to sync`; }
     else if (s.issues) { tone = 'bad'; text = `${s.issues} need attention`; }
@@ -177,6 +179,7 @@
         ${s.enrolled ? '<button class="btn btn-primary btn-sm" data-a="catalog">2. Download products</button>' : ''}
         <button class="btn btn-secondary btn-sm" data-a="pin">3. Set my offline PIN</button>
         ${s.enrolled ? '<button class="btn btn-secondary btn-sm" data-a="grant">Renew offline permission</button>' : ''}
+        ${s.enrolled && canManage() ? '<button class="btn btn-secondary btn-sm" data-a="enroll">Set up this till again</button>' : ''}
         <button class="btn btn-secondary btn-sm" data-a="sync">Sync now</button>
         <button class="btn btn-secondary btn-sm" data-a="backup">Export backup</button>
         ${s.enrolled && canManage() && (ctx && ctx.device && ctx.device.mode === 'SHARED') ? '<button class="btn btn-secondary btn-sm" data-a="roster">Issue cashier roster</button>' : ''}
@@ -226,7 +229,7 @@
         if (!window.Connectivity.isOnline()) throw new Error('Connect to the internet to set up this till.');
         enrollModal();
       }
-      if (a === 'reset' && (await U.confirmDialog({ title: 'Reset this till identity?', message: 'Only do this if the till was replaced. A manager must set it up again.', confirmText: 'Reset', danger: true }))) await Offline.device.resetIdentity();
+      if (a === 'reset' && (await U.confirmDialog({ title: 'Reset this till identity?', message: 'The till keeps its identity and receipt numbers. A manager must set it up again before it can sell offline.', confirmText: 'Reset', danger: true }))) await Offline.device.resetIdentity();
     } catch (e) { U.toast.error(e.message); }
     finally { if (document.body.contains(btn)) U.setButtonLoading(btn, false); paintCenter(); }
   }
@@ -246,13 +249,14 @@
     m.querySelector('[data-s]').addEventListener('click', async (e) => {
       const f = m.querySelector('#p-f'); if (!f.reportValidity()) return;
       if (f.pin.value !== f.pin2.value) return UI().toast.error('The two PINs do not match');
-      UI().setButtonLoading(e.currentTarget, true, 'Saving…');
+      const btn = e.currentTarget;
+      UI().setButtonLoading(btn, true, 'Saving…');
       try {
         await Offline.auth.setPin({ password: f.password.value, pin: f.pin.value });
         UI().toast.success('Offline PIN saved');
         UI().closeModal();
         try { await Offline.grants.refresh(); } catch { /* grant is renewed on the next heartbeat */ }
-      } catch (err) { UI().toast.error(err.message); UI().setButtonLoading(e.currentTarget, false); }
+      } catch (err) { UI().toast.error(err.message); UI().setButtonLoading(btn, false); }
     });
   }
 
@@ -271,28 +275,33 @@
   }
 
   function enrollModal() {
+    const dev = (Offline.context.get() || {}).device || {};
+    const oldName = dev.deviceName || Offline.device.lastName || 'Till';
     const m = UI().openModal({
       title: 'Set up this till for offline selling',
-      bodyHtml: `<form id="e-f"><div class="field"><label>Till name</label><input class="input" name="name" required value="Till" maxlength="60" /></div>
+      bodyHtml: `<form id="e-f"><div class="field"><label>Till name</label><input class="input" name="name" required value="${esc(oldName)}" maxlength="60" /></div>
         <div class="field"><label>Who uses this device?</label><select class="select" name="mode">
           <option value="DEDICATED">One cashier per till (dedicated PC / tablet)</option>
-          <option value="SHARED">Shared device (cashiers switch with a PIN)</option></select></div>
+          <option value="SHARED" ${dev.mode === 'SHARED' ? 'selected' : ''}>Shared device (cashiers switch with a PIN)</option></select></div>
         <div class="checkbox-row"><input type="checkbox" id="e-o" checked /><label for="e-o" class="text-sm">Allow offline selling on this till</label></div>
+        <div class="checkbox-row"><input type="checkbox" id="e-n" /><label for="e-n" class="text-sm">Register as a brand new till (only if the server refuses to set up this one)</label></div>
         <p class="text-xs text-muted" style="margin-top:8px">Enrolls it in the branch you are viewing. The owner must have turned on "Allow offline selling" in Settings first.</p></form>`,
       footerHtml: '<button class="btn btn-secondary" data-c>Cancel</button><button class="btn btn-primary" data-s>Set up</button>',
     });
     m.querySelector('[data-c]').addEventListener('click', UI().closeModal);
     m.querySelector('[data-s]').addEventListener('click', async (e) => {
       const f = m.querySelector('#e-f'); if (!f.reportValidity()) return;
-      UI().setButtonLoading(e.currentTarget, true, 'Setting up…');
+      const btn = e.currentTarget; // currentTarget is empty after an await
+      UI().setButtonLoading(btn, true, 'Setting up…');
       try {
-        await Offline.device.enroll({ branchId: window.AppShell.getActiveBranchId(), deviceName: f.name.value.trim(), mode: f.mode.value, offlineEnabled: m.querySelector('#e-o').checked });
+        await Offline.device.enroll({ branchId: window.AppShell.getActiveBranchId(), deviceName: f.name.value.trim(), mode: f.mode.value, offlineEnabled: m.querySelector('#e-o').checked, newIdentity: m.querySelector('#e-n').checked });
         UI().closeModal();
         UI().toast.success('Till set up. Downloading products…');
-        await Offline.grants.refresh().catch(() => {});
+        await Offline.grants.refresh().catch((e2) => UI().toast.error(e2.message));
+        if (f.mode.value === 'SHARED') await Offline.auth.refreshRoster().then((n) => UI().toast.success(`${n} cashier(s) can unlock this till offline`)).catch((e2) => UI().toast.error(e2.message));
         await Offline.catalog.sync().catch((e2) => UI().toast.error(e2.message));
         paintChip(); paintCenter();
-      } catch (err) { UI().toast.error(err.message); UI().setButtonLoading(e.currentTarget, false); }
+      } catch (err) { UI().toast.error(err.message); UI().setButtonLoading(btn, false); }
     });
   }
 
@@ -324,7 +333,7 @@
   /** Once per sign-in: an enrolled till, online, signed-in user with no offline PIN yet gets the PIN form straight away. */
   function nagForPin() {
     try {
-      if (/(login|offline)\.html$/.test(location.pathname)) return;
+      if (onLogin || onOfflinePage) return;
       if (!window.Storage.getAccessToken() || !window.Connectivity.isOnline()) return;
       const s = Offline.status();
       if (!s.enrolled || !s.policyOn || Offline.auth.hasPin()) return;

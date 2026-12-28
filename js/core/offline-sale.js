@@ -28,7 +28,11 @@
     /** { ok, reason } - can this till take an offline sale right now? */
     check() {
       if (!Offline.isReady()) return { ok: false, reason: 'Offline mode is still starting.' };
-      if (!Offline.device.enrolled() || !Offline.context.policyOn()) return { ok: false, reason: 'Offline selling is not set up on this till. Ask a manager.' };
+      if (!Offline.device.enrolled()) return { ok: false, reason: 'This till is not set up for offline selling. A manager must sign in here (online) and tap Offline > Set up this till.' };
+      const c = Offline.context.get();
+      if (!c) return { ok: false, reason: 'This till has not downloaded its offline settings. Connect to the internet and sign in once.' };
+      if (!c.policy || !c.policy.enabled) return { ok: false, reason: 'Offline selling is switched off in Settings. The owner must turn it on, then this till must go online once.' };
+      if (!c.device || !c.device.offlineEnabled) return { ok: false, reason: 'Offline selling is off for this till. A manager: Settings > Tills > Turn offline on.' };
       if (Offline.auth.requiresUnlock()) return { ok: false, reason: 'Unlock the till first.' };
       const g = Offline.auth.activeGrant();
       if (!g) return { ok: false, reason: 'No offline permission is stored for this cashier. Sign in online once on this till.' };
@@ -180,10 +184,11 @@
   };
 
   /* ------------------------------ product lookup ------------------------------ */
+  const live = () => window.Connectivity.isOnline() && !!window.Storage.getAccessToken(); // an offline-PIN session cannot call the server
   const goLocal = (err) => !window.Connectivity.isOnline() || (err && err.code === 'NETWORK_ERROR');
   Offline.lookup = {
     async search(term) {
-      if (window.Connectivity.isOnline()) {
+      if (live()) {
         try { const { data } = await window.Api.get('/products', { search: term, limit: 15, status: 'active', channel: 'retail', branchId: (window.AppShell && window.AppShell.getActiveBranchId && window.AppShell.getActiveBranchId()) || undefined }); return data.items || []; }
         catch (e) { if (!goLocal(e) || !Offline.catalog.isReady()) throw e; }
       }
@@ -191,7 +196,7 @@
       return Offline.catalog.search(term, 15);
     },
     async barcode(code) {
-      if (window.Connectivity.isOnline()) {
+      if (live()) {
         try { const { data } = await window.Api.get(`/products/barcode/${encodeURIComponent(String(code).trim())}`); return data; }
         catch (e) { if (!goLocal(e) || !Offline.catalog.isReady()) throw e; }
       }

@@ -40,27 +40,40 @@
     async load() {
       D._id = await DB.kvInit('deviceId', uid());
       const s = await DB.kvGet('deviceSecret');
-      secret = s ? await DB.vault.decrypt(s) : null;
+      // an unreadable secret must not stop the whole offline engine: the till can then simply be set up again
+      try { secret = s ? await DB.vault.decrypt(s) : null; } catch (e) { console.warn('[offline] device secret unreadable', e); secret = null; }
+      D.lastName = (await DB.kvGet('deviceName')) || '';
     },
     id: () => D._id,
     enrolled: () => !!secret,
     headers: () => ({ 'X-Device-Secret': secret }),
     /** A manager, online, on THIS till, registers it. The secret is shown by the server once and stored encrypted here. */
-    async enroll({ branchId, deviceName, mode, offlineEnabled }) {
+    async enroll({ branchId, deviceName, mode, offlineEnabled, newIdentity }) {
+      if (newIdentity) {
+        if ((await Offline.outbox.pending()).count > 0) throw new Error('This till still has unsynced sales, so it cannot become a new till. Untick "brand new till" and try again.');
+        for (const g of G.all()) await G.forget(g.userId);
+        await Promise.all(['outboxSeq', 'localSeq'].map((k) => DB.kvDel(k)));
+        D._id = uid();
+        await DB.kvSet('deviceId', D._id);
+      }
       const { data } = await window.Api.post('/devices/enroll', { branchId, deviceId: D._id, deviceName, deviceType: 'POS', mode, offlineEnabled: !!offlineEnabled });
       secret = data.deviceSecret;
       await DB.kvSet('deviceSecret', await DB.vault.encrypt(secret));
+      D.lastName = deviceName; await DB.kvSet('deviceName', deviceName);
+      Offline.sync.state = 'idle'; Offline.sync.error = null; Offline.sync.backoffUntil = 0;
       await C.refresh();
       Offline.emit('readiness');
       return data.device;
     },
-    /** Only when nothing is waiting to sync: forget this identity so the till can be enrolled again as a new device. */
+    /**
+     * Only when nothing is waiting to sync: forget the secret so a manager can set the till up again.
+     * The device id and receipt numbers are KEPT, so the server sees the same till (same name) and numbers never repeat.
+     */
     async resetIdentity() {
-      if ((await Offline.outbox.pending()).count > 0) throw new Error('This till still has unsynced sales. Sync them first.');
-      await Promise.all(['deviceSecret', 'context', 'outboxSeq', 'localSeq', 'localShift', 'serverShift'].map((k) => DB.kvDel(k)));
-      await DB.kvSet('deviceId', uid());
+      if ((await Offline.outbox.pending()).count > 0) throw new Error('This till still has unsynced sales. Use "Set up this till again" instead: it keeps them.');
+      await Promise.all(['deviceSecret', 'context'].map((k) => DB.kvDel(k)));
       secret = null;
-      await D.load();
+      C.clear();
       Offline.emit('readiness');
     },
   });
@@ -70,6 +83,7 @@
   const C = (Offline.context = {
     async load() { ctx = (await DB.kvGet('context')) || null; },
     get: () => ctx,
+    clear() { ctx = null; },
     policyOn: () => !!(ctx && ctx.policy && ctx.policy.enabled && ctx.device && ctx.device.offlineEnabled),
     async refresh() {
       if (!D.enrolled()) return null;
@@ -432,20 +446,31 @@
   S.now = () => { S.backoffUntil = 0; return S.kick(); };
 
   /* ------------------------------ maintenance ------------------------------ */
-  const last = { ctx: 0, grant: 0, cat: 0, hb: 0 };
+  const last = { ctx: 0, grant: 0, cat: 0, hb: 0, roster: 0 };
+  function deviceProblem(e) {
+    if (!e || !['DEVICE_UNKNOWN', 'DEVICE_SECRET_INVALID'].includes(e.code)) return;
+    S.state = 'device'; S.error = 'This till is not recognised by the server. A manager must tap "Set up this till again".';
+    Offline.emit('sync', S);
+  }
   async function maintenance() {
     T.persist();
     if (!window.Connectivity.isOnline() || !D.enrolled()) return;
     const now = Date.now();
     if (window.Storage.getAccessToken()) {
-      if (now - last.ctx > 30 * 60e3) { last.ctx = now; await C.refresh().catch(() => {}); }
-      if (C.policyOn()) {
-        if (now - last.grant > 30 * 60e3) { last.grant = now; await G.refresh().catch(() => {}); }
-        if (now - last.cat > 10 * 60e3) { last.cat = now; await Cat.sync().catch((e) => console.warn('[catalog]', e.message)); }
-      }
+      // Heartbeat FIRST: a long product download (or leaving the page) must not stop "last seen" from updating.
       if (now - last.hb > 5 * 60e3) {
         last.hb = now;
-        window.Api.post('/devices/heartbeat', { deviceId: D.id(), appVersion: APP_VERSION, pendingCount: pendingCache.count }, { headers: D.headers(), background: true }).catch(() => {});
+        window.Api.post('/devices/heartbeat', { deviceId: D.id(), appVersion: APP_VERSION, pendingCount: pendingCache.count }, { headers: D.headers(), background: true })
+          .catch((e) => { last.hb = 0; deviceProblem(e); });
+      }
+      if (now - last.ctx > 30 * 60e3) { last.ctx = now; await C.refresh().catch((e) => { last.ctx = 0; deviceProblem(e); }); }
+      if (C.policyOn()) {
+        if (now - last.grant > 30 * 60e3) { last.grant = now; await G.refresh().catch((e) => { last.grant = 0; console.warn('[grant]', e.message); }); }
+        // shared till + manager signed in: keep every cashier's offline permission and PIN up to date, no button needed
+        if (now - last.roster > 30 * 60e3 && C.get()?.device?.mode === 'SHARED' && window.Permissions?.can(userOf(), 'devices.manage')) {
+          last.roster = now; await Offline.auth.refreshRoster().catch((e) => { last.roster = 0; console.warn('[roster]', e.message); });
+        }
+        if (now - last.cat > 10 * 60e3) { last.cat = now; await Cat.sync().catch((e) => console.warn('[catalog]', e.message)); }
       }
     }
     if (pendingCache.count > 0) S.kick();

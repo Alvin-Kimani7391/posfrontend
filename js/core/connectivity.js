@@ -18,7 +18,7 @@
   const PROBE_TIMEOUT_MS = 8000;
   const FAILS_TO_GO_OFFLINE = 2; // 1 when the browser ALSO says it is offline
   const subs = new Set();
-  let online = true; // start optimistic: the first probe (or the first API call) corrects it
+  let online = window.navigator.onLine !== false; // no network at all = offline at once; the first probe (or API call) corrects it
   let failures = 0;
   let timer = null;
   let probing = null;

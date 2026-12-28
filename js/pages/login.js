@@ -13,6 +13,7 @@
   const BUSINESS_ID_RE = /^[a-f0-9]{24}$/i; // Mongo ObjectId
   const REMEMBERED_KEY = 'pos.lastBusinessId';
 
+  let showOfflineBox = null;
   document.addEventListener('DOMContentLoaded', init);
   // Back button can restore this page from memory: clear the welcome screen and, if already signed in, go on to the app.
   window.addEventListener('pageshow', (e) => {
@@ -58,9 +59,10 @@
   async function setupOfflineLogin() {
     if (!window.Offline) return;
     await window.Offline.init();
+    let serverUnreachable = false;
     const show = () => {
       const old = document.getElementById('offline-login'); if (old) old.remove();
-      if (window.Connectivity.isOnline()) return;
+      if (window.Connectivity.isOnline() && !serverUnreachable) return;
       if (!window.Offline.auth.canOfflineLogin()) {
         // Nobody can unlock offline on this till: say why instead of showing nothing.
         const note = document.createElement('div');
@@ -94,7 +96,9 @@
       });
     };
     show();
-    window.Connectivity.onChange(show);
+    window.Connectivity.onChange((on) => { if (on) serverUnreachable = false; show(); });
+    // a sign-in that could not reach the server shows the offline PIN box straight away
+    showOfflineBox = () => { serverUnreachable = true; show(); };
   }
 
   /* ---- Tabs: password vs PIN login ---- */
@@ -219,6 +223,8 @@
   async function onLoginSuccess(data) {
     window.Storage.setTokens({ accessToken: data.accessToken, refreshToken: data.refreshToken });
     window.Storage.setUser(data.user);
+    // whoever signed in online is now the seller (not the last person who unlocked with a PIN)
+    try { sessionStorage.removeItem('pos.offline.active'); sessionStorage.removeItem('pos.offline.unlockedAt'); } catch { /* ignore */ }
     if (window.I18n && data.user) window.I18n.adopt(data.user.language, data.country && data.country.language, data.user._id || data.user.id);
     // The login response has no business info, so ask for the business profile (type + switched-on modules)
     // and open the right home: restaurant / accommodation businesses go to their own dashboard.
@@ -233,6 +239,7 @@
   }
 
   function handleLoginError(err, form) {
+    if (err.code === 'NETWORK_ERROR' && showOfflineBox) showOfflineBox();
     if (err.code === 'VALIDATION_ERROR' && err.errors?.length) {
       window.UI.applyFormErrors(form, err.errors);
     }
