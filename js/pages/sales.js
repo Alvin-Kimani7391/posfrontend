@@ -1212,21 +1212,25 @@
             <label>Register</label>
             <select class="select" name="registerId" required>${registers.map((r) => `<option value="${r._id}">${esc(r.name)} (${esc(r.code)})</option>`).join('')}</select>
           </div>
-          <div class="field">
-            <label>Opening cash float (KES)</label>
-            <input class="input" name="openingCash" type="number" step="0.01" min="0" required value="0" />
-          </div>
+          <div id="open-float"></div>
         </form>
       `,
       footerHtml: `<button class="btn btn-secondary" data-action="cancel">Cancel</button><button class="btn btn-primary" data-action="save" id="open-shift-save">Open shift</button>`,
     });
 
     modal.querySelector('[data-action="cancel"]').addEventListener('click', window.UI.closeModal);
+    const openForm = modal.querySelector('#open-shift-form');
+    openForm.addEventListener('submit', (e) => e.preventDefault()); // Enter must never reload the till
+    const floatField = window.CashCount.mountFloatField(modal.querySelector('#open-float'), { onSubmit: () => modal.querySelector('#open-shift-save').click() });
     modal.querySelector('[data-action="save"]').addEventListener('click', async () => {
       const form = modal.querySelector('#open-shift-form');
       if (!form.reportValidity()) return;
       const raw = window.UI.serializeForm(form);
+      const openingCash = floatField.value();
+      if (openingCash === null) return;
+      raw.openingCash = openingCash;
       const btn = $('open-shift-save');
+      if (btn.disabled) return;
       window.UI.setButtonLoading(btn, true, 'Opening…');
       try {
         if (offlineMode) {
