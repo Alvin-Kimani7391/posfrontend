@@ -97,7 +97,7 @@
 
   function endSession() {
     window.Storage.clearSession();
-    if (!window.location.pathname.endsWith('login.html')) {
+    if (!/login(\.html)?\/?$/.test(window.location.pathname)) { // hosting serves /login without .html
       window.location.href = window.location.pathname.includes('admin-') ? 'admin-login.html?sessionExpired=1' : 'login.html?sessionExpired=1';
     }
   }

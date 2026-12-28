@@ -91,6 +91,9 @@
       const salt = DB.util.b64(crypto.getRandomValues(new Uint8Array(16)));
       selfPins[idOf(profile)] = { profile, pin: { salt, iterations: ITER, hash: await derive(pin, salt, ITER) } };
       await DB.kvSet('selfPins', await DB.vault.encrypt(selfPins));
+      // a roster copy of this user's PIN is checked first, so it must be replaced too
+      const row = roster.find((x) => x.userId === idOf(profile));
+      if (row) { row.pin = selfPins[idOf(profile)].pin; await DB.kvSet('roster', await DB.vault.encrypt(roster)); }
       Offline.emit('readiness');
     },
 

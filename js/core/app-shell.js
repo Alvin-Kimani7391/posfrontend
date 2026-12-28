@@ -747,9 +747,10 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
     } catch { /* cosmetic */ }
     window.Api.logoutFast();
     try {
-      if (window.Offline && window.Offline.context.get()?.device?.mode === 'SHARED') {
-        await Promise.race([window.Offline.auth.clearUserData().catch(() => {}), new Promise((r) => setTimeout(r, 350))]);
-      }
+      // Keep the roster, PINs and offline permissions: a shared till needs them so cashiers can unlock it with no internet.
+      // Only the "who is at the till" markers are cleared. A lost or stolen till is stopped with Block on the Tills screen.
+      sessionStorage.removeItem('pos.offline.active');
+      sessionStorage.removeItem('pos.offline.unlockedAt');
     } catch { /* ignore */ }
     window.Storage.clearSession();
     window.location.replace('login.html');

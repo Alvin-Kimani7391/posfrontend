@@ -433,7 +433,7 @@
     { id: 'BANK', label: 'Bank', ico: 'fa-solid fa-building-columns' },
     { id: 'CARD', label: 'Card', ico: 'fa-solid fa-credit-card' },
   ];
-  const isOfflineNow = () => !!window.Offline && !window.Connectivity.isOnline();
+  const isOfflineNow = () => !!window.Offline && (!window.Connectivity.isOnline() || (!window.Storage.getAccessToken() && !!window.Storage.getOfflineSession())); // PIN-unlocked sessions save on the till until someone signs in
 
   let contentEl;
   let checkoutKey = window.Api.newIdempotencyKey();
@@ -1122,7 +1122,7 @@
     if (!branchId) return;
     const off = window.Offline;
 
-    if (off && !window.Connectivity.isOnline()) {
+    if (off && isOfflineNow()) {
       await off.init();
       state.currentShift = off.shifts.current();
       const ctx = off.context.get();
@@ -1138,6 +1138,8 @@
     state.currentShift = shiftResult.status === 'fulfilled' ? shiftResult.value.data.shift : null;
     state.flags = flagsResult.status === 'fulfilled' ? { ...DEFAULT_FLAGS, ...flagsResult.value.data } : { ...DEFAULT_FLAGS };
 
+    // the internet dropped before the till noticed: use the shift saved on this till
+    if (off && shiftResult.status === 'rejected' && shiftResult.reason?.code === 'NETWORK_ERROR') { await off.init(); state.currentShift = off.shifts.current(); }
     if (off && shiftResult.status === 'fulfilled') {
       await off.init();
       const local = off.shifts.current();
@@ -1276,7 +1278,7 @@
   function openCloseShiftModal() {
     const shift = state.currentShift;
     // A shift opened offline, or any close while offline, travels through the ordered outbox.
-    const viaOutbox = !!window.Offline && (shift.offline || !window.Connectivity.isOnline());
+    const viaOutbox = !!window.Offline && (shift.offline || isOfflineNow());
     window.CashCount.openCountModal({
       title: 'Close shift',
       intro: 'Count the cash in the drawer and enter how many of each note and coin you have. The total is added up for you, and the system compares it with what the drawer should hold.',
@@ -4785,7 +4787,7 @@
       let data;
       if (offlineNow) {
         if (pharmacyOffline) throw new Error(pharmacyOffline);
-        if (!canOffline) throw new Error('You are offline and offline selling is not set up on this till.');
+        if (!canOffline) { const why = off && off.isReady() ? off.sales.check().reason : ''; throw new Error(why || 'This sale cannot be saved offline on this till.'); }
         data = await saveOffline(ctid);
       } else {
         try {
