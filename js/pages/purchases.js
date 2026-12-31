@@ -1793,7 +1793,7 @@
   const leanProduct = (p) => ({ _id: p._id, name: p.name, sku: p.sku, costPrice: p.costPrice, sellingPrice: p.sellingPrice, defaultDiscount: p.defaultDiscount });
   const leanVariant = (v) => (v ? { _id: v._id, sku: v.sku, attributes: v.attributes, costPrice: v.costPrice, sellingPrice: v.sellingPrice } : null);
   const itemKey = (it) => `${it.product._id}|${it.variant ? it.variant._id : ''}`;
-  const packOf = (it) => Math.max(1, Math.floor(Number(it.pack) || 1)); // pieces in ONE buying unit (carton, bale...)
+  const packOf = (it) => { const n = Number(it.pack) || 1; return n > 1 ? Math.round(n * 1000) / 1000 : 1; }; // pieces (base units) in ONE buying unit
   const round4 = (n) => Math.round(n * 10000) / 10000;
   const fmtN = (n) => String(Math.round((Number(n) || 0) * 100) / 100);
   const unitLabel = (it) => (it.unitName || 'unit');
@@ -1802,25 +1802,86 @@
   function packPrice(it) {
     if (it.canon != null) return it.canon;
     const p = Number(it.price) || 0;
-    return it.priceMode === 'unit' ? p * packOf(it) : p;
+    return it.priceMode === 'unit' ? p * perUnitCount(it) : p;
+  }
+  /** how many "smaller units" one buying unit holds: packets in a carton, otherwise pieces */
+  function perUnitCount(it) { return isOuter(it) ? innerOf(it) || 1 : packOf(it); }
+
+  /* ---------- unit conversion: the wholesale pack saved on the product ---------- */
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  /** The product's wholesale pack (Carton, Bale, Packet...), or null when it has no unit conversion. */
+  function packUnitOf(product) {
+    const units = ((product && product.units) || []).filter((u) => u.status !== 'inactive' && Number(u.factor) > 1
+      && u.code !== 'DEAL' && u.kind !== 'fraction' && String(u.name || '').trim());
+    const u = units.find((x) => x.isWholesaleDefault) || units.find((x) => x.code === 'PKT') || units.find((x) => x.kind === 'pack')
+      || units.slice().sort((a, b) => Number(b.factor) - Number(a.factor))[0];
+    if (!u) return null;
+    const wholesaleFirst = product.pricingMode === 'WHOLESALE_FIRST';
+    return {
+      id: u._id ? String(u._id) : '', name: String(u.name).trim(), factor: Number(u.factor), wholesaleFirst,
+      // selling price of ONE whole pack as saved today (0 = none saved)
+      sell: Number(wholesaleFirst ? u.wholesalePrice : u.retailPrice) || 0,
+      base: product.unit || 'piece',
+      others: units.filter((x) => x !== u).map((x) => ({ name: String(x.name).trim().toLowerCase(), factor: Number(x.factor) })),
+    };
+  }
+  /** Bought in something BIGGER than the product's pack (a Carton of Packets): the count is then in packs, not pieces. */
+  const isOuter = (it) => !!it.conv && it.unitName !== 'Piece' && it.unitName !== it.conv.name;
+  const innerOf = (it) => (packOf(it) > 1 ? Math.round((packOf(it) / it.conv.factor) * 1000) / 1000 : 0);
+  /** a remembered / drafted carton that holds a whole number of the product's packs is kept as it is */
+  const keepsOuter = (it) => isOuter(it) && packOf(it) > it.conv.factor && Math.abs(innerOf(it) - Math.round(innerOf(it))) < 0.001;
+  const plural = (w) => (/(x|s|ch|sh)$/i.test(w) ? `${w}es` : `${w}s`);
+  /** the user gave the number inside one buying unit: pieces, or packs for a carton of packs */
+  function setCount(it, v) {
+    if (!isOuter(it)) { it.pack = v; return; }
+    it.pack = v > 0 ? Math.round(v * it.conv.factor * 1000) / 1000 : 1;
+    if (it.autoPrice) it.price = it.priceMode === 'unit' ? Math.round(baseCostOf(it) * it.conv.factor * 100) / 100 : (it.pack > 1 ? Math.round(baseCostOf(it) * it.pack * 100) / 100 : 0);
+  }
+  const baseCostOf = (it) => Number((it.variant ? it.variant.costPrice : it.product.costPrice) || 0);
+  /** Put the line in the product's wholesale pack, priced per pack. A remembered price for the same pack size is kept. */
+  function applyPack(it) {
+    const c = it.conv; if (!c || keepsOuter(it)) return;
+    const samePack = Math.abs(packOf(it) - c.factor) < 0.001 && packPrice(it) > 0;
+    const price = samePack ? packPrice(it) : round2(baseCostOf(it) * c.factor);
+    it.pack = c.factor; it.unitName = c.name; it.customUnit = false; it.priceMode = 'pack'; it.canon = null; it.price = price;
   }
 
   function newItem(product, variant, quantity) {
-    return {
+    const it = {
       product: leanProduct(product), variant: leanVariant(variant), quantity,
       price: (variant ? variant.costPrice : product.costPrice) || 0, priceMode: 'pack', canon: null,
       pack: 1, unitName: 'Piece', customUnit: false, priceUpdate: null, promptedFor: null,
+      conv: packUnitOf(product), unitChosen: false,
     };
+    if (it.conv) { it.price = 0; applyPack(it); }
+    return it;
   }
   const serializeItem = (it) => ({
     product: it.product, variant: it.variant || null, quantity: it.quantity, price: it.price, priceMode: it.priceMode, canon: it.canon,
-    pack: it.pack, unitName: it.unitName, customUnit: !!it.customUnit, priceUpdate: it.priceUpdate || null, promptedFor: it.promptedFor || null, discount: Number(it.discount) || 0, batchNo: it.batchNo || '', expiry: it.expiry || '',
+    pack: it.pack, unitName: it.unitName, customUnit: !!it.customUnit, priceUpdate: it.priceUpdate || null, promptedFor: it.promptedFor || null, conv: it.conv || null, unitChosen: !!it.unitChosen, autoPrice: !!it.autoPrice, discount: Number(it.discount) || 0, batchNo: it.batchNo || '', expiry: it.expiry || '',
   });
   const reviveItem = (o) => ({
     product: o.product, variant: o.variant || null, quantity: Number(o.quantity) || 0, price: Number(o.price) || 0, priceMode: o.priceMode || 'pack',
     canon: o.canon != null ? o.canon : null, pack: o.pack || 1, unitName: o.unitName || 'Piece', customUnit: !!o.customUnit,
-    priceUpdate: o.priceUpdate || null, promptedFor: o.promptedFor || null, discount: Number(o.discount) || 0, batchNo: o.batchNo || '', expiry: o.expiry || '',
+    priceUpdate: o.priceUpdate || null, promptedFor: o.promptedFor || null, conv: o.conv || null, unitChosen: !!o.unitChosen, autoPrice: !!o.autoPrice, discount: Number(o.discount) || 0, batchNo: o.batchNo || '', expiry: o.expiry || '',
   });
+
+  /** Save the new selling price of ONE whole pack. Reads the product fresh so no other unit is lost. */
+  async function savePackPrice(it) {
+    const { data } = await window.Api.get(`/products/${it.product._id}`);
+    const live = data.product || data;
+    const c = it.conv; const price = it.priceUpdate.packSell;
+    const match = (u) => (c.id ? String(u._id) === c.id : u.name === c.name);
+    if (!(live.units || []).some(match)) throw new Error('That pack size no longer exists.');
+    const units = live.units.map((u) => {
+      const out = { _id: u._id, name: u.name, code: u.code, factor: u.factor, barcode: u.barcode || undefined, wholesalePrice: u.wholesalePrice, retailPrice: u.retailPrice, isWholesaleDefault: !!u.isWholesaleDefault, kind: u.kind, sortOrder: u.sortOrder, status: u.status };
+      if (match(u)) out[c.wholesaleFirst ? 'wholesalePrice' : 'retailPrice'] = price;
+      return out;
+    });
+    const body = { units };
+    if (c.wholesaleFirst) body.wholesalePrice = round4(price / c.factor); // kept per single piece, as the product form does
+    await window.Api.put(`/products/${it.product._id}`, body);
+  }
 
   /* supplier memory */
   function memGet(supId) { const m = (lsGet(MEM_KEY(), {}) || {})[supId]; return m && m.items ? m : { items: {} }; }
@@ -2127,20 +2188,35 @@
     /* ---------- labels & maths ---------- */
     const vatSuffix = () => (vat.mode === 'INCLUSIVE' ? ' incl. VAT' : vat.mode === 'EXCLUSIVE' ? ' excl. VAT' : '');
     const qtyLabel = (it) => (isBulk(it) ? `How many ${unitLabel(it)}s? (quantity)` : 'Quantity (pieces)');
-    const packLabel = (it) => `Pieces in 1 ${unitLabel(it)}`;
-    const priceFieldLabel = (it) => `${isBulk(it) ? (it.priceMode === 'unit' ? 'Price per piece' : `Price per ${unitLabel(it)}`) : 'Cost per piece'}${vatSuffix()} (KES)`;
+    const packLabel = (it) => `${isOuter(it) ? plural(it.conv.name) : 'Pieces'} in 1 ${unitLabel(it)}`;
+    const priceFieldLabel = (it) => `${isBulk(it) ? (it.priceMode === 'unit' ? `Cost per ${isOuter(it) ? it.conv.name : 'piece'}` : `Cost per ${unitLabel(it)}`) : 'Cost per piece'}${vatSuffix()} (KES)`;
+
+    /** cost of one single piece: from what is typed, else what the product has now */
+    const baseCostNow = (it) => (packPrice(it) > 0 && !(isOuter(it) && packOf(it) === 1) ? realCost(it) : baseCostOf(it));
 
     function calcHtml(it) {
       const n = packOf(it); const q = Number(it.quantity) || 0; const pp = packPrice(it); const u = unitLabel(it);
       if (!(pp > 0) && !(q > 0)) return '<span class="text-muted">Enter the quantity and price - the system does all the maths.</span>';
       const { exVat, inclVat } = splitPrice(pp, vat.mode, vat.rate);
       const out = [];
-      if (isBulk(it) && n === 1 && it.unitName !== 'Piece') out.push(`<div class="pc-warn">Enter how many pieces are in 1 ${esc(u)} (tap a number above).</div>`);
-      if (n > 1) {
+      if (isBulk(it) && n === 1 && it.unitName !== 'Piece') out.push(`<div class="pc-warn">Enter how many ${isOuter(it) ? esc(plural(it.conv.name)) : 'pieces'} are in 1 ${esc(u)} (tap a number above).</div>`);
+      if (n > 1 && isOuter(it)) {
+        const c = it.conv; const inner = innerOf(it);
+        out.push(`<div>${fmtN(q)} ${esc(u)} &times; ${fmtN(inner)} ${esc(plural(c.name))} = <b class="big">${fmtN(q * inner)} ${esc(plural(c.name))}</b> (${fmtN(q * n)} pieces) go into stock</div>`);
+        out.push(`<div>1 ${esc(u)} costs <b>${money(inclVat)}</b> &rarr; <b class="big">${money(inclVat / inner)} per ${esc(c.name)}</b> &middot; ${money(inclVat / n)} per piece</div>`);
+      } else if (n > 1) {
         out.push(`<div>${fmtN(q)} ${esc(u)} &times; ${n} = <b class="big">${fmtN(q * n)} pieces</b> go into stock</div>`);
         out.push(`<div>1 ${esc(u)} costs <b>${money(inclVat)}</b> &rarr; <b class="big">${money(inclVat / n)} per piece</b></div>`);
       } else out.push(`<div>Cost per piece: <b class="big">${money(inclVat)}</b></div>`);
       if (vat.mode && vat.mode !== 'NONE') out.push(`<div class="text-muted">Excl. VAT: ${money(exVat)} per ${n > 1 ? esc(u) : 'piece'} &middot; VAT ${vat.rate}%</div>`);
+      if (it.conv) {
+        const c = it.conv; const pu = it.priceUpdate; const src = it.variant || it.product;
+        const single = pu ? pu.sellingPrice : Number(src.sellingPrice) || 0;
+        const packSell = pu && pu.packSell != null ? pu.packSell : c.sell || round2(single * c.factor);
+        out.push(`<div>1 ${esc(c.name)} = ${fmtN(c.factor)} pieces</div>`);
+        out.push(`<div><b>${esc(c.name)}:</b> cost ${money(baseCostNow(it) * c.factor)} &middot; selling ${money(packSell)}</div>`);
+        out.push(`<div><b>Single piece:</b> cost ${money(baseCostNow(it))} &middot; selling ${money(single)}</div>`);
+      }
       out.push(`<div>Line total: <b class="big">${money(inclVat * q)}</b></div>`);
       return out.join('');
     }
@@ -2150,7 +2226,7 @@
       if (!pu) return `<button type="button" class="btn btn-ghost btn-sm" data-edit-prices="${i}">Update selling price &amp; discount</button>`;
       return `
         <div class="pu-box">
-          <div class="pu-box-text"><b>Prices will update when saved</b><br>Cost ${money(realCost(it))}/piece &middot; Selling ${money(pu.sellingPrice)}${pu.discount > 0 ? ` &middot; Discount ${money(pu.discount)}/unit` : ''}</div>
+          <div class="pu-box-text"><b>Prices will update when saved</b><br>${it.conv && pu.packSell != null ? `Cost ${money(realCost(it) * it.conv.factor)}/${esc(it.conv.name)} &middot; Selling ${money(pu.packSell)}/${esc(it.conv.name)}<br>` : ''}Cost ${money(realCost(it))}/piece &middot; Selling ${money(pu.sellingPrice)}/piece${pu.discount > 0 ? ` &middot; Discount ${money(pu.discount)}/unit` : ''}</div>
           <button type="button" class="btn btn-secondary btn-sm" data-edit-prices="${i}">Edit</button>
           <button type="button" class="btn btn-ghost btn-sm" data-clear-prices="${i}">Remove</button>
         </div>`;
@@ -2162,20 +2238,25 @@
       const cost = realCost(it);
       const startSell = it.priceUpdate ? it.priceUpdate.sellingPrice : (Number(src.sellingPrice) || 0);
       const startDisc = it.priceUpdate ? it.priceUpdate.discount : (Number(it.product.defaultDiscount) || 0);
+      const conv = it.conv; // product with unit conversion: the whole pack is priced by default
+      const packCost = conv ? cost * conv.factor : 0;
+      const startPack = !conv ? 0 : (it.priceUpdate && it.priceUpdate.packSell != null ? it.priceUpdate.packSell : (conv.sell || round2(startSell * conv.factor)));
+      const packWord = conv && conv.wholesaleFirst ? 'Wholesale price' : 'Selling price';
       const wrap = document.createElement('div');
       wrap.className = 'modal-backdrop'; wrap.style.zIndex = 1250;
       wrap.innerHTML = `
         <div class="modal" style="max-width:440px" role="dialog" aria-modal="true">
           <div class="modal-header"><strong>Update prices?</strong></div>
           <div class="modal-body">
-            <p class="text-sm text-secondary" style="margin-bottom:var(--space-3)">
-              <b>${esc(it.product.name)}</b><br>
-              New cost price: <b>${money(cost)}</b> per piece <span class="text-muted">(was ${money(Number(src.costPrice) || 0)})</span>
-            </p>
-            <div class="form-row">
-              <div class="field"><label>Selling price per piece (KES)</label><input class="input" id="pd-sell" type="number" min="0" step="0.01" value="${startSell}" /></div>
-              <div class="field"><label>Discount per unit <span class="text-muted">(optional)</span></label><input class="input" id="pd-disc" type="number" min="0" step="0.01" value="${startDisc || ''}" placeholder="0" /></div>
-            </div>
+            <p class="text-sm text-secondary" style="margin-bottom:var(--space-3)"><b>${esc(it.product.name)}</b></p>
+            ${conv ? `<div class="field"><label>New selling price per ${esc(conv.name)} (KES)${conv.wholesaleFirst ? ' - wholesale' : ''}</label>
+              <div class="text-xs text-muted">Cost per ${esc(conv.name)}: <b>${money(packCost)}</b> (was ${money((Number(src.costPrice) || 0) * conv.factor)})</div>
+              <input class="input" id="pd-pack" type="number" min="0" step="0.01" value="${startPack || ''}" placeholder="0" />
+              <div class="text-xs" id="pd-pack-hint"></div></div>` : ''}
+            <div class="field"><label>${conv ? 'Single piece selling price (KES)' : 'Selling price per piece (KES)'}</label>
+              <div class="text-xs text-muted">Cost per piece: <b>${money(cost)}</b> (was ${money(Number(src.costPrice) || 0)})</div>
+              <input class="input" id="pd-sell" type="number" min="0" step="0.01" value="${startSell}" /></div>
+            <div class="field"><label>Discount per piece <span class="text-muted">(optional)</span></label><input class="input" id="pd-disc" type="number" min="0" step="0.01" value="${startDisc || ''}" placeholder="0" /></div>
             <div class="text-xs" id="pd-hint" style="min-height:18px"></div>
             <p class="text-xs text-muted" style="margin-top:var(--space-2)">Choosing “Update prices” saves the new cost, selling price and discount when you create the purchase.</p>
           </div>
@@ -2186,16 +2267,23 @@
         </div>`;
       document.body.appendChild(wrap);
       const sellEl = wrap.querySelector('#pd-sell'); const discEl = wrap.querySelector('#pd-disc'); const hint = wrap.querySelector('#pd-hint');
+      const packEl = wrap.querySelector('#pd-pack');
+      const margin = (sell, c) => (sell < c ? `Below cost - loss of ${money(c - sell)}.` : sell > 0 ? `Margin: ${money(sell - c)} (${(((sell - c) / sell) * 100).toFixed(1)}%)` : '');
       function check() {
-        const sell = Number(sellEl.value) || 0; const disc = Number(discEl.value) || 0;
-        let msg = ''; let bad = false;
-        if (disc > sell) { msg = 'Discount cannot be more than the selling price.'; bad = true; }
-        else if (sell < cost) msg = `Selling price is below cost - loss of ${money(cost - sell)} per unit.`;
-        else if (cost > 0 && sell > 0) msg = `Margin: ${money(sell - cost)} per unit (${(((sell - cost) / sell) * 100).toFixed(1)}%)`;
-        hint.style.color = bad ? 'var(--color-danger)' : sell < cost ? 'var(--color-warning)' : 'var(--color-text-secondary)';
-        hint.textContent = msg; return !bad;
+        const single = Number(sellEl.value) || 0; const disc = Number(discEl.value) || 0;
+        const bad = disc > single;
+        hint.style.color = bad ? 'var(--color-danger)' : single < cost ? 'var(--color-warning)' : 'var(--color-text-secondary)';
+        hint.textContent = bad ? 'Discount cannot be more than the selling price.' : margin(single, cost);
+        if (packEl) {
+          const v = Number(packEl.value) || 0; const h = wrap.querySelector('#pd-pack-hint');
+          h.style.color = v < packCost ? 'var(--color-warning)' : 'var(--color-text-secondary)';
+          h.textContent = margin(v, packCost);
+        }
+        return !bad;
       }
-      sellEl.addEventListener('input', check); discEl.addEventListener('input', check); check();
+      sellEl.addEventListener('input', check); discEl.addEventListener('input', check);
+      if (packEl) packEl.addEventListener('input', check);
+      check();
       const close = () => { document.removeEventListener('keydown', onKey, true); wrap.remove(); };
       function onKey(e) {
         if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); close(); }
@@ -2206,9 +2294,13 @@
       wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
       wrap.querySelector('#pd-ok').addEventListener('click', () => {
         if (!check()) return;
-        onDone({ sellingPrice: Number(sellEl.value) || 0, discount: Number(discEl.value) || 0 }); close();
+        const pu = { sellingPrice: Number(sellEl.value) || 0, discount: Number(discEl.value) || 0 };
+        // the pack price is saved when it differs from what the product has today
+        const packVal = packEl ? Number(packEl.value) || 0 : 0;
+        if (packVal > 0 && packVal !== (conv.sell || round2((Number(src.sellingPrice) || 0) * conv.factor))) pu.packSell = packVal;
+        onDone(pu); close();
       });
-      sellEl.focus(); sellEl.select();
+      const first = packEl || sellEl; first.focus(); first.select();
     }
 
     function liquorChip(it) {
@@ -2278,11 +2370,15 @@
     const trackB = (it) => !!(it.product && (it.product.trackBatch || it.product.trackExpiry));
     const trackE = (it) => !!(it.product && it.product.trackExpiry);
     function cardHtml(it, i) {
+      const ownPack = !!it.conv && !it.customUnit && it.unitName === it.conv.name && packOf(it) === it.conv.factor;
+      if (ownPack && it.priceMode === 'unit') { it.price = packPrice(it); it.priceMode = 'pack'; it.canon = null; }
       const vlabel = it.variant ? Object.values(it.variant.attributes || {}).join(', ') : '';
       const sku = (it.variant ? it.variant.sku : it.product.sku) || '';
-      const bulk = isBulk(it); const n = packOf(it);
+      const bulk = isBulk(it); const n = isOuter(it) ? innerOf(it) : packOf(it); // number shown in the count box
       const saved = supId && memGet(supId).items[itemKey(it)];
-      const unitOpts = UNITS.map((u) => `<option value="${u}"${!it.customUnit && it.unitName === u ? ' selected' : ''}>${u === 'Piece' ? 'Piece (single)' : u}</option>`).join('') + `<option value="__other"${it.customUnit ? ' selected' : ''}>Other…</option>`;
+      // the product's own pack is listed first-class, whatever it is called
+      const names = it.conv ? ['Piece', it.conv.name, ...UNITS.filter((u) => u !== 'Piece' && u.toLowerCase() !== it.conv.name.toLowerCase())] : UNITS;
+      const unitOpts = names.map((u) => `<option value="${esc(u)}"${!it.customUnit && it.unitName === u ? ' selected' : ''}>${u === 'Piece' ? 'Piece (single)' : esc(u)}${it.conv && u === it.conv.name ? ` (${fmtN(it.conv.factor)})` : ''}</option>`).join('') + `<option value="__other"${it.customUnit ? ' selected' : ''}>Other…</option>`;
       return `
       <div class="pc-card${isActive(it) ? '' : ' pc-skip'}${it._open ? '' : ' pc-collapsed'}" data-row="${i}">
         <div class="pc-head" data-toggle="${i}">
@@ -2301,14 +2397,14 @@
             <select class="select" data-unit="${i}">${unitOpts}</select>
             ${it.customUnit ? `<input class="input" style="margin-top:6px" data-field="unitName" data-idx="${i}" value="${esc(it.unitName)}" placeholder="e.g. Bale, Sack 50kg" maxlength="24" />` : ''}
           </div>
-          ${bulk ? `<div class="field"><label data-lab="pack" data-idx="${i}">${esc(packLabel(it))}</label>
-            <input class="input" type="number" min="1" step="1" inputmode="numeric" value="${n > 1 ? n : ''}" placeholder="e.g. 24" data-field="pack" data-idx="${i}" />
+          ${bulk && !ownPack ? `<div class="field"><label data-lab="pack" data-idx="${i}">${esc(packLabel(it))}</label>
+            <input class="input" type="number" min="1" step="any" inputmode="decimal" value="${n > (isOuter(it) ? 0 : 1) ? n : ''}" placeholder="e.g. ${isOuter(it) ? 20 : 24}" data-field="pack" data-idx="${i}" />
             <div class="pc-chips">${PACK_CHIPS.map((x) => `<button type="button" data-packset="${x}" data-idx="${i}" class="${n === x ? 'on' : ''}">${x}</button>`).join('')}</div></div>` : ''}
           <div class="field"><label data-lab="qty" data-idx="${i}">${esc(qtyLabel(it))}</label>
             <input class="input" type="number" min="0" step="0.01" inputmode="decimal" value="${it.quantity > 0 ? it.quantity : ''}" placeholder="0" data-field="quantity" data-idx="${i}" /></div>
           <div class="field"><label data-lab="price" data-idx="${i}">${esc(priceFieldLabel(it))}</label>
             <input class="input" type="number" min="0" step="0.01" inputmode="decimal" value="${it.price || ''}" placeholder="0" data-field="price" data-idx="${i}" />
-            ${bulk ? `<div class="pc-seg"><button type="button" data-pmode="pack" data-idx="${i}" class="${it.priceMode !== 'unit' ? 'on' : ''}"><span data-lab="segpack" data-idx="${i}">Per ${esc(unitLabel(it))}</span></button><button type="button" data-pmode="unit" data-idx="${i}" class="${it.priceMode === 'unit' ? 'on' : ''}">Per piece</button></div>` : ''}</div>
+            ${bulk && !ownPack ? `<div class="pc-seg"><button type="button" data-pmode="pack" data-idx="${i}" class="${it.priceMode !== 'unit' ? 'on' : ''}"><span data-lab="segpack" data-idx="${i}">Per ${esc(unitLabel(it))}</span></button><button type="button" data-pmode="unit" data-idx="${i}" class="${it.priceMode === 'unit' ? 'on' : ''}">Per ${isOuter(it) ? esc(it.conv.name) : 'piece'}</button></div>` : ''}</div>
         </div>
         <div class="field" style="margin-top:8px"><label>Supplier discount on this product <span class="text-muted">(total amount taken off, optional)</span></label>
           <input class="input" type="number" min="0" step="0.01" inputmode="decimal" value="${it.discount || ''}" placeholder="0" data-field="discount" data-idx="${i}" />
@@ -2342,8 +2438,13 @@
           if (live) {
             const b = !!live.trackBatch; const e = !!live.trackExpiry;
             if (!!it.product.trackBatch !== b || !!it.product.trackExpiry !== e) changed = true;
-            it.product = Object.assign({}, it.product, { trackBatch: b, trackExpiry: e });
+            it.product = Object.assign({}, it.product, { trackBatch: b, trackExpiry: e, costPrice: live.costPrice, sellingPrice: live.sellingPrice });
             it._flagsOk = true;
+            const conv = packUnitOf(live);
+            if (JSON.stringify(conv) !== JSON.stringify(it.conv || null)) changed = true;
+            it.conv = conv;
+            // default to the wholesale pack unless the user already chose a unit or typed a price
+            if (conv && !it.unitChosen && !keepsOuter(it) && (it.unitName !== conv.name || packOf(it) !== conv.factor || !(packPrice(it) > 0))) { applyPack(it); changed = true; }
           }
         });
       }));
@@ -2360,7 +2461,13 @@
       list.innerHTML = items.map(cardHtml).join('');
       fillLatestBatches(list);
       refreshCalc();
-      if (items.some((it) => !it._flagsOk)) hydrateFlags().then((changed) => { if (changed && modal.isConnected) { const open = items.map((x) => x._open); renderItems(); items.forEach((x, k) => { x._open = open[k]; }); } }).catch(() => {});
+      if (items.some((it) => !it._flagsOk)) hydrateFlags().then((changed) => {
+        if (!changed || !modal.isConnected) return;
+        const at = document.activeElement; const field = at && list.contains(at) ? at.dataset.field : null; const idx = field ? at.dataset.idx : null;
+        renderItems();
+        const back = field && list.querySelector(`input[data-field="${field}"][data-idx="${idx}"]`);
+        if (back) { back.focus(); const v = back.value; back.value = ''; back.value = v; } // cursor at the end, so typing carries on
+      }).catch(() => {});
       if (focusIdx != null) {
         const q = list.querySelector(`input[data-field="${focusField || 'quantity'}"][data-idx="${focusIdx}"]`);
         const card = list.querySelector(`[data-row="${focusIdx}"]`);
@@ -2391,9 +2498,12 @@
       const card = t.closest('.pc-card');
       if (f === 'unitName') it.unitName = t.value;
       else if (f === 'batchNo' || f === 'expiry') it[f] = t.value;
+      else if (f === 'pack') setCount(it, Number(t.value) || 0);
       else it[f] = Number(t.value) || 0;
-      if (f === 'price' || f === 'pack') it.canon = null;
-      if (f === 'pack') card.querySelectorAll('[data-packset]').forEach((b) => b.classList.toggle('on', Number(b.dataset.packset) === packOf(it)));
+      if (f === 'price') it.autoPrice = false;
+      if (f === 'pack' && isOuter(it)) { const pf = card.querySelector('input[data-field="price"]'); if (pf && it.autoPrice) pf.value = it.price || ''; }
+      if (f === 'price' || f === 'pack') { it.canon = null; it.unitChosen = true; }
+      if (f === 'pack') card.querySelectorAll('[data-packset]').forEach((b) => b.classList.toggle('on', Number(b.dataset.packset) === (isOuter(it) ? innerOf(it) : packOf(it))));
       if (f === 'quantity') card.classList.toggle('pc-skip', !isActive(it));
       card.classList.remove('pc-row-bad');
       refreshCalc(); persistSoon();
@@ -2402,11 +2512,23 @@
       const t = e.target;
       if (t.dataset.unit != null) {
         const i = Number(t.dataset.unit); const it = items[i]; const v = t.value;
+        const perPiece = packPrice(it) / packOf(it) || (it.conv ? baseCostOf(it) : 0);
+        it.unitChosen = true;
         if (v === '__other') { it.customUnit = true; it.unitName = ''; }
         else {
           it.customUnit = false; it.unitName = v;
           if (v === 'Piece') { it.pack = 1; it.priceMode = 'pack'; }
           if (v === 'Dozen') it.pack = 12;
+          if (it.conv && v === it.conv.name) it.pack = it.conv.factor;
+          // products with unit conversion: the price follows the unit (carton cost <-> piece cost)
+          if (it.conv && (v === 'Piece' || v === it.conv.name)) { it.priceMode = 'pack'; it.price = round2(perPiece * packOf(it)); it.autoPrice = false; }
+        }
+        // carton of packs: ask how many packs are inside, then fill the carton cost from the product cost
+        if (isOuter(it)) {
+          it.priceMode = 'pack';
+          const saved = (it.conv.others || []).find((x) => x.name === String(v).toLowerCase() && x.factor > it.conv.factor);
+          it.pack = v === 'Dozen' ? 12 * it.conv.factor : saved ? saved.factor : 1;
+          it.autoPrice = true; it.price = it.pack > 1 ? round2(baseCostOf(it) * it.pack) : 0;
         }
         it.canon = null; persistSoon();
         renderItems(i, v === 'Piece' ? 'quantity' : it.customUnit ? 'unitName' : (packOf(it) > 1 ? 'quantity' : 'pack'));
@@ -2424,9 +2546,10 @@
       if (b.dataset.remove != null) { removeRow(items[Number(b.dataset.remove)]); return; }
       if (b.dataset.packset != null) {
         const i = Number(b.dataset.idx); const it = items[i];
-        it.pack = Number(b.dataset.packset); it.canon = null;
+        setCount(it, Number(b.dataset.packset)); it.canon = null; it.unitChosen = true;
         const card = b.closest('.pc-card');
-        card.querySelector('input[data-field="pack"]').value = it.pack;
+        card.querySelector('input[data-field="pack"]').value = Number(b.dataset.packset);
+        card.querySelector('input[data-field="price"]').value = it.price || '';
         card.querySelectorAll('[data-packset]').forEach((x) => x.classList.toggle('on', x === b));
         refreshCalc(); persistSoon();
         const q = card.querySelector('input[data-field="quantity"]'); if (q) q.focus();
@@ -2435,8 +2558,8 @@
       if (b.dataset.pmode != null) {
         const i = Number(b.dataset.idx); const it = items[i]; const m = b.dataset.pmode;
         if (it.priceMode === m) return;
-        const canon = packPrice(it); it.canon = canon; it.priceMode = m;
-        it.price = round4(m === 'unit' ? canon / packOf(it) : canon);
+        const canon = packPrice(it); it.canon = canon; it.priceMode = m; it.unitChosen = true;
+        it.price = round4(m === 'unit' ? canon / perUnitCount(it) : canon);
         const card = b.closest('.pc-card');
         card.querySelector('input[data-field="price"]').value = it.price || '';
         card.querySelectorAll('[data-pmode]').forEach((x) => x.classList.toggle('on', x === b));
@@ -2509,7 +2632,8 @@
             openOnly(same); renderItems(same); persist(); return;
           }
           const mem = memGet(supId).items[itemKey(probe)];
-          const it = mem ? { ...fromEntry(mem), quantity: 1 } : probe;
+          const it = mem ? { ...fromEntry(mem), quantity: 1, conv: probe.conv } : probe;
+          if (mem && it.conv) applyPack(it);
           items.push(it);
           openOnly(items.length - 1);
           renderItems(items.length - 1, isBulk(it) ? 'quantity' : 'quantity');
@@ -2559,6 +2683,8 @@
       const cards = list.querySelectorAll('.pc-card');
       cards.forEach((r) => r.classList.remove('pc-row-bad'));
       const flag = (it) => { const c = cards[items.indexOf(it)]; if (c) { it._open = true; c.classList.remove('pc-collapsed'); c.classList.add('pc-row-bad'); c.scrollIntoView({ block: 'center' }); } };
+      const noCount = active.find((it) => isOuter(it) && packOf(it) === 1);
+      if (noCount) { flag(noCount); return window.UI.toast.error(`${noCount.product.name}: enter how many ${plural(noCount.conv.name)} are in 1 ${unitLabel(noCount)}`); }
       const odd = active.find((it) => it.unitName !== 'Piece' && packOf(it) === 1);
       if (odd) {
         flag(odd);
@@ -2596,7 +2722,7 @@
         const line = {
           productId: it.product._id,
           variantId: it.variant ? it.variant._id : undefined,
-          quantity: it.quantity * packOf(it), // stock is always kept in single pieces
+          quantity: Math.round(it.quantity * packOf(it) * 1000) / 1000, // stock is always kept in single pieces
           unitCost: splitPrice(packPrice(it), vat.mode, rate).exVat / packOf(it), // ex-VAT cost of ONE piece; backend adds VAT via taxRate
           taxRate: rate,
         };
@@ -2636,6 +2762,12 @@
             const url = f.it.variant ? `/products/${f.it.product._id}/variants/${f.it.variant._id}` : `/products/${f.it.product._id}`;
             await window.Api.put(url, { costPrice: Math.round(f.cost * 100) / 100 });
           } catch (e) { window.UI.toast.warning(`${f.it.product.name}: cost price could not be restored after the discount - check it in Products.`); }
+        }
+        // whole-pack selling prices live on the product's units, so they are saved on the product itself
+        for (const it of active.filter((x) => x.conv && x.priceUpdate && x.priceUpdate.packSell > 0)) {
+          try {
+            await savePackPrice(it);
+          } catch (e) { window.UI.toast.warning(`${it.product.name}: the ${it.conv.name} selling price was not saved - update it in Products. ${e.message || ''}`); }
         }
         memUpsert(supId, items, vat); // remember latest units & prices for next time
         done = true; clearTimeout(timer); clearDraft(); renderDraftBanner();
