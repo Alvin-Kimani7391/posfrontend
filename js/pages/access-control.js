@@ -78,6 +78,18 @@
     return m;
   }
 
+  /* ============================== discount limits ============================== */
+  const noLimit = (role) => role === 'OWNER' || role === 'ADMIN';
+  const roleDiscount = (role) => {
+    const d = S.policy.discountDefaults || { cashier: 5, manager: 20 };
+    if (role === 'MANAGER') return d.manager;
+    return role === 'CASHIER' || role === 'PHARMACIST' ? d.cashier : 0;
+  };
+  const discountText = (p) => {
+    if (noLimit(p.role)) return 'No limit';
+    return p.maxDiscountPercent == null ? `${roleDiscount(p.role)}% <span class="text-xs text-muted">role default</span>` : `<b>${p.maxDiscountPercent}%</b> <span class="text-xs text-muted">personal</span>`;
+  };
+
   /* ============================== shell + tabs ============================== */
   function renderShell() {
     root.innerHTML = `
@@ -134,7 +146,7 @@
         <div class="ac-bulk" id="ac-bulk"></div>
         <div class="table-wrap">
           <table class="table">
-            <thead><tr><th style="width:36px"><input type="checkbox" id="ac-all" aria-label="Select all"></th><th>Employee</th><th>Access</th><th>Can do</th><th></th></tr></thead>
+            <thead><tr><th style="width:36px"><input type="checkbox" id="ac-all" aria-label="Select all"></th><th>Employee</th><th>Access</th><th>Can do</th><th>Max discount</th><th></th></tr></thead>
             <tbody id="ac-rows"></tbody>
           </table>
         </div>
@@ -150,7 +162,7 @@
     const tbody = root.querySelector('#ac-rows'); if (!tbody) return;
     const list = filteredPeople();
     if (!list.length) {
-      tbody.innerHTML = `<tr><td colspan="5">${window.UI.emptyStateHtml({ icon: 'employees', title: 'No employees found', message: S.people.length > 1 ? 'Try a different search or filter.' : 'Add employees first, then control what they can do here.' })}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="6">${window.UI.emptyStateHtml({ icon: 'employees', title: 'No employees found', message: S.people.length > 1 ? 'Try a different search or filter.' : 'Add employees first, then control what they can do here.' })}</td></tr>`;
     } else {
       tbody.innerHTML = list.map((p) => {
         const groups = (p.groupIds || []).map(groupById).filter(Boolean);
@@ -164,6 +176,7 @@
             ${custom && p.grantCount ? `<span class="ac-num-allow">+${p.grantCount}</span>` : ''}${custom && p.revokeCount ? `<span class="ac-num-deny">−${p.revokeCount}</span>` : ''}
           </div></td>
           <td class="text-sm">${plural(p.effectiveCount, 'permission')}</td>
+          <td class="text-sm">${discountText(p)}</td>
           <td class="actions"><button class="btn btn-secondary btn-sm" data-edit>Edit access</button></td>
         </tr>`;
       }).join('');
@@ -200,7 +213,7 @@
       if (perms && perms.length) runBulk({ op, permissions: perms });
     }));
     bar.querySelector('[data-bulk-reset]').addEventListener('click', async () => {
-      const ok = await window.UI.confirmDialog({ title: 'Reset to system defaults?', message: `${plural(S.sel.size, 'employee')} will lose all groups and custom allow/deny settings and go back to their role's defaults.`, confirmText: 'Reset', danger: true });
+      const ok = await window.UI.confirmDialog({ title: 'Reset to system defaults?', message: `${plural(S.sel.size, 'employee')} will lose all groups, custom allow/deny settings and personal discount limits, and go back to their role's defaults.`, confirmText: 'Reset', danger: true });
       if (ok) runBulk({ op: 'reset' });
     });
     bar.querySelector('[data-bulk-clear]').addEventListener('click', () => { S.sel.clear(); paintRows(); });
@@ -375,12 +388,20 @@
     const emp = detail.employee;
     let mode = emp.mode; let groupIds = [...emp.groupIds];
     const startMode = mode; const startGroups = [...groupIds].sort().join(',');
+    const startLimit = emp.maxDiscountPercent ?? null;
+    let limit = startLimit;
     const defaultsCount = baseMap(emp.role).size;
     const others = S.people.filter((p) => p._id !== id && p.role !== 'OWNER' && p.status === 'active');
 
     const top = () => `
       <div class="ac-who"><div class="avatar" style="width:40px;height:40px">${window.UI.initials(emp.name)}</div>
         <div><div class="cell-primary" style="font-size:var(--text-md)">${esc(emp.name)}</div><div class="text-sm text-muted">${esc(roleLabel(emp.role))}${emp.employeeCode ? ' · ' + esc(emp.employeeCode) : ''}</div></div></div>
+      <div class="field" style="margin-bottom:var(--space-3)">
+        <label for="ed-discount">Max discount this person can give (%)</label>
+        ${noLimit(emp.role) ? `<input class="input" id="ed-discount" value="No limit" disabled><span class="field-hint">${esc(roleLabel(emp.role))}s are never limited.</span>`
+          : `<input class="input" id="ed-discount" type="number" min="0" max="100" step="0.5" inputmode="decimal" value="${emp.maxDiscountPercent ?? ''}" placeholder="Role default: ${roleDiscount(emp.role)}%" style="max-width:220px">
+        <span class="field-hint">Leave empty to use the ${esc(roleLabel(emp.role))} default. Sales made offline are also capped at ${S.policy.discountDefaults?.offline ?? 5}% (Settings → Offline selling).</span>`}
+      </div>
       <div class="ac-modes">
         <button type="button" class="ac-mode" data-mode="default"><b>System defaults</b><span>Gets everything a ${esc(roleLabel(emp.role))} normally gets (${defaultsCount} permissions).</span></button>
         <button type="button" class="ac-mode" data-mode="custom"><b>Custom</b><span>Add groups and allow or deny individual permissions.</span></button>
@@ -396,7 +417,7 @@
     const api = openMatrix({
       title: `Access · ${emp.name}`, inheritLabel: 'Default', topHtml: top(), initial: { grant: emp.grant, revoke: emp.revoke }, saveLabel: 'Save access',
       getBase: () => baseMap(emp.role, { groupIds }),
-      extraDirty: () => mode !== startMode || [...groupIds].sort().join(',') !== startGroups,
+      extraDirty: () => mode !== startMode || limit !== startLimit || [...groupIds].sort().join(',') !== startGroups,
       footerLeftHtml: '<button class="btn btn-ghost" data-reset>Reset to defaults</button>',
       onTopMount: (modal, a) => {
         const sync = () => {
@@ -407,6 +428,10 @@
           modal.querySelectorAll('#ed-groups [data-g]').forEach((c) => c.classList.toggle('on', groupIds.includes(c.dataset.g)));
           a.render();
         };
+        modal.querySelector('#ed-discount').addEventListener('input', (e) => {
+          limit = e.target.value.trim() === '' ? null : Number(e.target.value);
+          a.refreshDirty();
+        });
         modal.querySelector('.ac-modes').addEventListener('click', (e) => { const b = e.target.closest('[data-mode]'); if (b) { mode = b.dataset.mode; sync(); } });
         const gEl = modal.querySelector('#ed-groups');
         if (gEl) gEl.addEventListener('click', (e) => { const c = e.target.closest('[data-g]'); if (!c) return; groupIds = groupIds.includes(c.dataset.g) ? groupIds.filter((x) => x !== c.dataset.g) : [...groupIds, c.dataset.g]; sync(); });
@@ -425,13 +450,15 @@
       },
       onFooterMount: (modal) => {
         modal.querySelector('[data-reset]').addEventListener('click', async () => {
-          const ok = await window.UI.confirmDialog({ title: 'Reset to system defaults?', message: `${emp.name} will lose all groups and custom allow/deny settings.`, confirmText: 'Reset', danger: true });
+          const ok = await window.UI.confirmDialog({ title: 'Reset to system defaults?', message: `${emp.name} will lose all groups, custom allow/deny settings and their personal discount limit.`, confirmText: 'Reset', danger: true });
           if (!ok) return;
           try { await window.Api.put(`/permissions/employees/${id}`, { reset: true }); window.UI.closeModal(); toast('Access reset to defaults'); reloadAndPaint(); } catch (err) { toast(err.message, 'error'); }
         });
       },
       onSave: async (grant, revoke) => {
+        if (limit !== null && !(limit >= 0 && limit <= 100)) { toast('Discount limit must be between 0 and 100', 'error'); return; }
         const payload = mode === 'default' ? { mode: 'default' } : { mode: 'custom', groupIds, grant, revoke };
+        if (limit !== startLimit) payload.maxDiscountPercent = limit;
         const { data } = await window.Api.put(`/permissions/employees/${id}`, payload);
         window.UI.closeModal();
         const d = data.diff;
@@ -530,7 +557,16 @@
 
   /* ============================== ROLES ============================== */
   function paintRoles(body) {
+    const d = S.policy.discountDefaults || { cashier: 5, manager: 20 };
     body.innerHTML = `
+      <div class="card" style="margin-bottom:var(--space-4)"><div class="card-body">
+        <div style="margin-bottom:var(--space-3)"><b>Discount limits</b><div class="text-sm text-muted">Used by everyone without a personal limit. To give one person a different limit, open People → Edit access. Restaurant bills use the role limits in the restaurant settings.</div></div>
+        <div class="form-row">
+          <div class="field"><label for="dl-cashier">Cashiers and pharmacists (%)</label><input class="input" id="dl-cashier" type="number" min="0" max="100" step="0.5" value="${d.cashier}"></div>
+          <div class="field"><label for="dl-manager">Managers (%)</label><input class="input" id="dl-manager" type="number" min="0" max="100" step="0.5" value="${d.manager}"></div>
+        </div>
+        <button class="btn btn-primary btn-sm" id="dl-save">Save discount limits</button>
+      </div></div>
       <div class="card"><div class="card-body">
         <div style="margin-bottom:var(--space-4)"><b>Role defaults</b><div class="text-sm text-muted">Change what <i>everyone</i> with a role gets — for example, stop all cashiers from issuing refunds. Individual employees and groups can still be adjusted on top.</div></div>
         <div class="table-wrap"><table class="table"><thead><tr><th>Role</th><th>Employees</th><th>System default</th><th>Your changes</th><th></th></tr></thead><tbody>
@@ -542,6 +578,15 @@
           }).join('')}
         </tbody></table></div>
       </div></div>`;
+    body.querySelector('#dl-save').addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const read = (id) => { const v = body.querySelector(id).value.trim(); return v === '' ? NaN : Number(v); };
+      const cashier = read('#dl-cashier'); const manager = read('#dl-manager');
+      if (![cashier, manager].every((v) => v >= 0 && v <= 100)) { toast('Enter limits between 0 and 100', 'error'); return; }
+      window.UI.setButtonLoading(btn, true, 'Saving…');
+      try { await window.Api.put('/permissions/discount-defaults', { cashier, manager }); toast('Discount limits saved'); await reloadAndPaint(); }
+      catch (err) { toast(err.message, 'error'); window.UI.setButtonLoading(btn, false); }
+    });
     body.querySelector('tbody').addEventListener('click', async (e) => {
       const b = e.target.closest('[data-a]'); if (!b) return; const role = b.closest('tr').dataset.role;
       if (b.dataset.a === 'edit') openRoleEditor(role);
